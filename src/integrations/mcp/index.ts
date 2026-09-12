@@ -1,6 +1,7 @@
 import express from 'express';
 import { ContextFactories } from 'src/types/graphql';
 import { createMCPHandler } from './mcp';
+import { useMCPAuth, authMiddleware } from "./auth";
 
 /**
  * Appends MCP route to Express App
@@ -9,10 +10,11 @@ import { createMCPHandler } from './mcp';
  * @param factories - context factories for database access
  */
 export function appendMCPRoutes(app: express.Application, factories: ContextFactories): void {
+  useMCPAuth(app);
   const handler = createMCPHandler(factories);
 
   const allowedOrigin = new URL(process.env.GARAGE_URL!).origin;
-  app.use('/integration/mcp', (req, res) => {
+  app.use('/integration/mcp', authMiddleware, (req, res) => {
     const origin = req.headers.origin;
 
     if (origin !== undefined && origin !== allowedOrigin) {
