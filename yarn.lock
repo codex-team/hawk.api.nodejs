@@ -881,10 +881,10 @@
   dependencies:
     zod "^4.2.0"
 
-"@modelcontextprotocol/express@^2.0.0":
-  version "2.0.0"
-  resolved "https://registry.yarnpkg.com/@modelcontextprotocol/express/-/express-2.0.0.tgz#0e29ada50d022fd345e8661a337cefeabdc6d0e0"
-  integrity sha512-Snlr8j9FR9LcVvEJPF7qJ7d5zTL4Bes2dk7RcacN9eSZ7OLohwxqhEvWu1+UxELyScgLbLLOdeVEGdwKI1iwVQ==
+"@modelcontextprotocol/express@^2.0.2":
+  version "2.0.2"
+  resolved "https://registry.yarnpkg.com/@modelcontextprotocol/express/-/express-2.0.2.tgz#4d2464f8bd588c98071d5ba477ab49425dc4a2ed"
+  integrity sha512-lUvfV7gT/tgP8nLRs0ajUtgL+MlMNWWHAls5c9cf4PyBexq3EgmhWWrS4irQOC9OoKuUsHHcNjUw9urhHz542g==
   dependencies:
     cors "^2.8.5"
 
