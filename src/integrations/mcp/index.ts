@@ -60,7 +60,7 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
   const authMiddleware = requireBearerAuth({
     verifier: tokenVerifier,
     resourceMetadataUrl:
-      `${process.env.API_URL}/.well-known/oauth-protected-resource/mcp`,
+      `${process.env.API_URL}/.well-known/oauth-protected-resource/integration/mcp`,
   });
 
   /**
@@ -70,7 +70,7 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
    * supported scopes, and other resource information
    */
   app.get(
-    '/.well-known/oauth-protected-resource/mcp',
+    '/.well-known/oauth-protected-resource/integration/mcp',
     (_req, res: Response<ProtectedResourceMetadataResponse>) => {
       res.json({
         resource: `${process.env.API_URL}/integration/mcp`,
