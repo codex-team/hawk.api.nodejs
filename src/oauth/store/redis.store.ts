@@ -46,7 +46,7 @@ export class RedisOAuthRequestStore implements OAuthRequestStoreInterface {
    */
   public async saveOAuthRequest(code: string, data: OAuthRequestData): Promise<void> {
     const client = this.getClient();
-    const key = `${this.OAUTH_REQUEST_PREFIX}${code}`;
+    const key = `${this.OAUTH_REQUEST_PREFIX}:${code}`;
     const value = JSON.stringify(data);
 
     await client.setEx(key, this.TTL_SECONDS, value);
