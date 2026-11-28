@@ -8,7 +8,7 @@ import { OAuthErrorCode, OAuthGrantType } from '@hawk.so/types';
 import { isLoopback } from './helpers/isLoopback';
 
 import type { Request, Response } from 'express';
-import type { OAuthTokenRequest, TokenResponse, TokensPair } from '@hawk.so/types';
+import type { OAuthRequest, OAuthTokenRequest, TokenResponse, TokensPair } from '@hawk.so/types';
 import type { ContextFactories } from '../types/graphql';
 import type {
   AuthorizationServerMetadataResponse,
@@ -81,7 +81,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
       access_token: tokensPair.accessToken,
       refresh_token: tokensPair.refreshToken,
       token_type: 'Bearer',
-      expires_in: data.exp,
+      expires_in: data.exp - Math.floor(Date.now() / 1000),
       scope: 'mcp:tools mcp:resources',
     };
   };
@@ -99,7 +99,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         issuer: `${process.env.API_URL}`,
 
         authorization_endpoint:
-          `${process.env.GARAGE_URL}/consent`,
+          `${process.env.GARAGE_URL}/authorize`,
 
         token_endpoint:
           `${process.env.API_URL}/token/oauth`,
@@ -156,72 +156,78 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
    * The redirect URI includes an authorization code and any local state
    * provided by the client earlier
    */
-  app.post('/authorize/oauth', async (req, res) => {
-    const {
-      client_id,
-      redirect_uri,
-      state,
-      code_challenge,
-    } = req.body;
+  app.post('/authorize/oauth', async (req: Request<{}, {}, OAuthRequest>, res, next) => {
+    try {
+      const {
+        client_id,
+        redirect_uri,
+        state,
+        code_challenge,
+        code_challenge_method,
+      } = req.body || {};
 
-    if (
-      !isLoopback(redirect_uri) &&
-      !ALLOWED_REDIRECT_URIS.has(redirect_uri)
-    ) {
-      return res.status(400).json({
-        error: OAuthErrorCode.invalidRequest,
+      if (
+        req.context.user.accessTokenExpired ||
+        !req.context.user.id
+      ) {
+        return res.status(401).json({
+          error: OAuthErrorCode.invalidGrant,
+        });
+      }
+
+      if (
+        typeof client_id !== 'string' || !client_id ||
+        typeof redirect_uri !== 'string' || !redirect_uri ||
+        typeof code_challenge !== 'string' || !code_challenge ||
+        code_challenge_method !== 'S256'
+      ) {
+        return res.status(400).json({
+          error: OAuthErrorCode.invalidRequest,
+        });
+      }
+
+      if (
+        !isLoopback(redirect_uri) &&
+        !ALLOWED_REDIRECT_URIS.has(redirect_uri)
+      ) {
+        return res.status(400).json({
+          error: OAuthErrorCode.invalidRequest,
+        });
+      }
+
+      /**
+       * Authorization code generation
+       */
+      const code = crypto
+        .randomBytes(32)
+        .toString('base64url');
+
+      /**
+       * Save OAuthRequest data to retrieve data on the next step
+       */
+      await store.saveOAuthRequest(code, {
+        userId: req.context.user.id,
+        clientId: client_id,
+        redirectUri: redirect_uri,
+        codeChallenge: code_challenge,
       });
-    }
 
-    const header = req.headers.authorization;
+      const callback = new URL(redirect_uri);
+      /**
+       * Add parameters to redirect_uri
+       */
+      callback.searchParams.set('code', code);
 
-    if (typeof header !== 'string') {
-      return res.status(400).json({
-        error: OAuthErrorCode.invalidRequest,
+      if (state) {
+        callback.searchParams.set('state', state);
+      }
+
+      return res.json({
+        redirect_uri: callback.toString(),
       });
+    } catch (error) {
+      next(error);
     }
-
-    const loginToken = header.slice(7);
-
-    const user = verifyJWT(loginToken, 'access');
-
-    if (!user) {
-      return res.status(400).json({
-        error: OAuthErrorCode.invalidRequest,
-      });
-    }
-
-    /**
-     * Authorization code generation
-     */
-    const code = crypto
-      .randomBytes(32)
-      .toString('base64url');
-
-    /**
-     * Save OAuthRequest data to retrieve data on the next step
-     */
-    await store.saveOAuthRequest(code, {
-      userId: user.userId,
-      clientId: client_id,
-      redirectUri: redirect_uri,
-      codeChallenge: code_challenge,
-    });
-
-    /**
-     * Add parameters to redirect_uri
-     */
-    const callback = new URL(redirect_uri);
-
-    callback.searchParams.set('code', code);
-
-    if (state) {
-      callback.searchParams.set('state', state);
-    }
-
-    return res.json({
-      redirect_uri: callback.toString(),
-    });
   });
 
   /**
@@ -237,89 +243,106 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
    *   If valid, the authorization server responds back with an access token
    *
    */
-  app.post('/token/oauth', async (req: Request<{}, {}, OAuthTokenRequest>, res) => {
-    const { body } = req;
+  app.post('/token/oauth', async (req: Request<{}, {}, OAuthTokenRequest>, res, next) => {
+    try {
+      const { body } = req;
 
-    res.set('Cache-Control', 'no-store');
-    res.set('Pragma', 'no-cache');
-
-    if (body.grant_type === OAuthGrantType.refreshToken) {
-      const {
-        refresh_token,
-        client_id,
-      } = body;
-
-      if (typeof refresh_token !== 'string' || !refresh_token ||
-        typeof client_id !== 'string' || !client_id) {
+      if (!body || typeof body !== 'object') {
         return res.status(400).json({ error: OAuthErrorCode.invalidRequest });
       }
 
-      const data = verifyJWT<OAuthJWTData>(refresh_token, 'refresh');
+      res.set('Cache-Control', 'no-store');
+      res.set('Pragma', 'no-cache');
 
-      if (!data) {
+      if (body.grant_type === OAuthGrantType.refreshToken) {
+        const {
+          refresh_token,
+          client_id,
+        } = body;
+
+        if (typeof refresh_token !== 'string' || !refresh_token ||
+          typeof client_id !== 'string' || !client_id) {
+          return res.status(400).json({ error: OAuthErrorCode.invalidRequest });
+        }
+
+        const data = verifyJWT<OAuthJWTData>(refresh_token, 'refresh');
+
+        if (!data) {
+          return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
+        }
+
+        const response = await createTokenResponse(data.jti);
+
+        if (!response) {
+          console.warn(`[OAuth] couldn't create token response for oauthId: ${data.jti}`);
+
+          return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
+        }
+
+        return res.json(response);
+      }
+
+      if (body.grant_type !== OAuthGrantType.authorizationCode) {
+        return res.status(400).json({
+          error: OAuthErrorCode.unsupportedGrantType,
+        });
+      }
+
+      const {
+        code,
+        code_verifier,
+        client_id,
+        redirect_uri,
+      } = body;
+
+      if (
+        typeof code !== 'string' || !code ||
+        typeof code_verifier !== 'string' || !code_verifier ||
+        typeof client_id !== 'string' || !client_id ||
+        typeof redirect_uri !== 'string' || !redirect_uri
+      ) {
+        return res.status(400).json({ error: OAuthErrorCode.invalidRequest });
+      }
+
+      /**
+       * Retrieve OAuthRequest data from the store
+       */
+      const data = await store.getOAuthRequest(code);
+
+      /**
+       * Validate codeChallenge
+       */
+      const calculatedChallenge = crypto
+        .createHash('sha256')
+        .update(code_verifier)
+        .digest('base64url');
+
+      if (
+        !data ||
+        data.clientId !== client_id ||
+        data.redirectUri !== redirect_uri ||
+        calculatedChallenge !== data.codeChallenge
+      ) {
         return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
       }
 
-      const response = await createTokenResponse(data.jti);
+      const oauthId = await factories.oauthFactory.create(data.userId, data.clientId);
+
+      if (!oauthId) {
+        return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
+      }
+
+      const response = await createTokenResponse(oauthId);
 
       if (!response) {
-        console.warn(`[OAuth] couldn't create token response for oauthId: ${data.jti}`);
+        console.warn(`[OAuth] couldn't create token response for oauthId: ${oauthId}`);
 
         return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
       }
 
       return res.json(response);
+    } catch (error) {
+      next(error);
     }
-
-    if (body.grant_type !== OAuthGrantType.authorizationCode) {
-      return res.status(400).json({
-        error: OAuthErrorCode.unsupportedGrantType,
-      });
-    }
-
-    const {
-      code,
-      code_verifier,
-      client_id,
-      redirect_uri,
-    } = body;
-
-    /**
-     * Retrieve OAuthRequest data from the store
-     */
-    const data = await store.getOAuthRequest(code);
-
-    /**
-     * Validate codeChallenge
-     */
-    const calculatedChallenge = crypto
-      .createHash('sha256')
-      .update(code_verifier)
-      .digest('base64url');
-
-    if (
-      !data ||
-      data.clientId !== client_id ||
-      data.redirectUri !== redirect_uri ||
-      calculatedChallenge !== data.codeChallenge
-    ) {
-      return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
-    }
-
-    const oauthId = await factories.oauthFactory.create(data.userId, data.clientId);
-
-    if (!oauthId) {
-      return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
-    }
-
-    const response = await createTokenResponse(oauthId);
-
-    if (!response) {
-      console.warn(`[OAuth] couldn't create token response for oauthId: ${oauthId}`);
-
-      return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
-    }
-
-    return res.json(response);
   });
 };
