@@ -31,7 +31,7 @@ export function createOAuthStore(): OAuthRequestStoreInterface {
       return new MemoryOAuthRequestStore();
     }
 
-    return new RedisOAuthRequestStore();
+    return new RedisOAuthRequestStore(redisHelper);
   }
 
   /**
