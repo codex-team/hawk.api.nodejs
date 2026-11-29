@@ -5,15 +5,18 @@
  */
 export function isLoopback(uri: string): boolean {
   try {
-    const hostname = new URL(uri).hostname
+    const url = new URL(uri);
+    const hostname = url.hostname
       .toLowerCase()
       // removes brackets around ipv6 loopback uri ([::1])
       .replace(/^\[|\]$/g, '');
+    const protocol = url.protocol;
 
     return (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1'
+      (protocol === 'https:' || protocol === 'http:') &&
+      (hostname === 'localhost' ||
+        hostname === '127.0.0.1' ||
+        hostname === '::1')
     );
   } catch {
     return false;
