@@ -60,7 +60,7 @@ export class RedisOAuthRequestStore implements OAuthRequestStoreInterface {
    */
   public async getOAuthRequest(code: string): Promise<OAuthRequestData | null> {
     const client = this.getClient();
-    const key = `${this.OAUTH_REQUEST_PREFIX}${code}`;
+    const key = `${this.OAUTH_REQUEST_PREFIX}:${code}`;
 
     /**
      * Get and delete atomically to prevent race conditions
