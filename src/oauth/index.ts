@@ -3,12 +3,12 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { verifyJWT } from '../utils/verifyJWT';
 import { createOAuthStore } from './store/storeFactory';
-import { generateOAuthClientId } from './helpers/generateOAuthClientId';
 import { OAuthErrorCode, OAuthGrantType } from '@hawk.so/types';
+import { generateOAuthClientId } from './helpers/generateOAuthClientId';
 import { isLoopback } from './helpers/isLoopback';
 
 import type { Request, Response } from 'express';
-import type { OAuthRequest, OAuthTokenRequest, TokenResponse, TokensPair } from '@hawk.so/types';
+import type { OAuthRequest, OAuthTokenRequest, TokenResponse } from '@hawk.so/types';
 import type { ContextFactories } from '../types/graphql';
 import type {
   AuthorizationServerMetadataResponse,
@@ -18,9 +18,13 @@ import type {
 
 /**
  * Redirect uris that are allowed to be used in OAuth Flow.
- * Prevents access to recources from unknown third-party applications.
+ * Restricts redirects to loopback interfaces and explicitly allowed URIs.
  */
 const ALLOWED_REDIRECT_URIS = new Set<string>();
+
+function isAllowedRedirectUri(uri: string): boolean {
+  return isLoopback(uri) || ALLOWED_REDIRECT_URIS.has(uri);
+}
 
 /**
  * Implements OAuth Authorization Flow following
@@ -42,47 +46,46 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
   const store = createOAuthStore();
 
   /**
-   * Generates new {@link TokensPair}
+   * Issues a short-lived access token and a refresh token tied to a stored grant.
    *
-   * @param userId user ID
-   * @param jti json web token identifier
-   * @returns TokensPair - newly generated access and refresh tokens
+   * @param userId - user identifier bound to the grant
+   * @param clientId - client identifier bound to the grant
+   * @param previousRefreshJti - present for refresh requests and atomically consumed
+   * @returns TokenResponse or null if the grant disappeared or rotation lost a race
    */
-  async function generateTokensPair(oauthId: string) {
-    const oauthClient = await factories.oauthFactory.findById(oauthId);
+  async function createTokenResponse(
+    userId: string,
+    clientId: string,
+    previousRefreshJti?: string
+  ): Promise<TokenResponse | null> {
+    const grant = await factories.oauthFactory.findGrant(userId, clientId);
 
-    if (!oauthClient) {
+    if (!grant || grant.revokedAt) {
       return null;
     }
 
-    return oauthClient.generateTokensPair();
-  };
+    const nextRefreshJti = previousRefreshJti ? crypto.randomUUID() : grant.jti;
+    const tokensPair = await grant.generateTokensPair(nextRefreshJti);
 
-  /**
-   * Creates {@link TokenResponse}
-   *
-   * @param userId - user ID
-   * @returns TokenResponse or null
-   */
-  async function createTokenResponse(oauthId: string): Promise<TokenResponse | null> {
-    const tokensPair = await generateTokensPair(oauthId);
+    if (previousRefreshJti) {
+      const rotated = await factories.oauthFactory.rotateRefreshJti(
+        userId,
+        clientId,
+        previousRefreshJti,
+        nextRefreshJti
+      );
 
-    if (!tokensPair) {
-      return null;
-    }
-
-    const data = verifyJWT<OAuthJWTData>(tokensPair.accessToken, 'access');
-
-    if (!data) {
-      return null;
+      if (!rotated) {
+        return null;
+      }
     }
 
     return {
       access_token: tokensPair.accessToken,
       refresh_token: tokensPair.refreshToken,
       token_type: 'Bearer',
-      expires_in: data.exp - Math.floor(Date.now() / 1000),
-      scope: 'mcp:tools mcp:resources',
+      expires_in: 15 * 60,
+      scope: grant.scopes.join(' '),
     };
   };
 
@@ -95,6 +98,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
   app.get(
     '/.well-known/oauth-authorization-server',
     (_req, res: Response<AuthorizationServerMetadataResponse>) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.json({
         issuer: `${process.env.API_URL}`,
 
@@ -151,8 +155,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
    * whether the resource owner grants or denies the client's access request
    *
    * Assuming the resource owner grants access, the authorization server redirects
-   * the user agent back to the client using the redirect URI provided earlier
-   * (in the request or during client registration).
+   * the user agent back to the client using a redirect URI that passes server policy.
    * The redirect URI includes an authorization code and any local state
    * provided by the client earlier
    */
@@ -166,6 +169,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         code_challenge_method,
       } = req.body || {};
 
+      console.log(req.context.user);
       if (
         req.context.user.accessTokenExpired ||
         !req.context.user.id
@@ -178,7 +182,8 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
       if (
         typeof client_id !== 'string' || !client_id ||
         typeof redirect_uri !== 'string' || !redirect_uri ||
-        typeof code_challenge !== 'string' || !code_challenge ||
+        typeof code_challenge !== 'string' || !code_challenge || code_challenge.length > 128 ||
+        (state !== undefined && typeof state !== 'string') ||
         code_challenge_method !== 'S256'
       ) {
         return res.status(400).json({
@@ -186,10 +191,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         });
       }
 
-      if (
-        !isLoopback(redirect_uri) &&
-        !ALLOWED_REDIRECT_URIS.has(redirect_uri)
-      ) {
+      if (!isAllowedRedirectUri(redirect_uri)) {
         return res.status(400).json({
           error: OAuthErrorCode.invalidRequest,
         });
@@ -213,6 +215,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
       });
 
       const callback = new URL(redirect_uri);
+
       /**
        * Add parameters to redirect_uri
        */
@@ -271,10 +274,31 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
         }
 
-        const response = await createTokenResponse(data.jti);
+        if (
+          typeof data.user_id !== 'string' ||
+          typeof data.client_id !== 'string' ||
+          typeof data.jti !== 'string' ||
+          data.client_id !== client_id
+        ) {
+          return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
+        }
+
+        const grant = await factories.oauthFactory.findGrant(data.user_id, client_id);
+
+        if (!grant || grant.revokedAt) {
+          return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
+        }
+
+        if (grant.jti !== data.jti) {
+          await factories.oauthFactory.revoke(data.user_id, client_id);
+          return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
+        }
+
+        const response = await createTokenResponse(data.user_id, client_id, data.jti);
 
         if (!response) {
-          console.warn(`[OAuth] couldn't create token response for oauthId: ${data.jti}`);
+          await factories.oauthFactory.revoke(data.user_id, client_id);
+          console.warn(`[OAuth] couldn't rotate refresh token for client: ${client_id}`);
 
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
         }
@@ -326,16 +350,16 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
       }
 
-      const oauthId = await factories.oauthFactory.create(data.userId, data.clientId);
+      await factories.oauthFactory.create(
+        data.userId,
+        data.clientId,
+        new URL(data.redirectUri).host
+      );
 
-      if (!oauthId) {
-        return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
-      }
-
-      const response = await createTokenResponse(oauthId);
+      const response = await createTokenResponse(data.userId, data.clientId);
 
       if (!response) {
-        console.warn(`[OAuth] couldn't create token response for oauthId: ${oauthId}`);
+        console.warn(`[OAuth] couldn't create token response for client: ${data.clientId}`);
 
         return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
       }

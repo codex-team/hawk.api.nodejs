@@ -2,9 +2,9 @@
 import express from 'express';
 import { ContextFactories } from '../../types/graphql';
 import { createMCPHandler } from './mcp';
+import { verifyJWT } from '../../utils/verifyJWT';
 import { requireBearerAuth } from '@modelcontextprotocol/express';
 import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/server';
-import { verifyJWT } from '../../utils/verifyJWT';
 
 import type { Response } from 'express';
 import type { OAuthJWTData, ProtectedResourceMetadataResponse } from '../../oauth/types';
@@ -34,18 +34,27 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid or expired access token');
       }
 
-      const success = await factories.oauthFactory.trackUse(data.jti);
+      if (
+        typeof data.user_id !== 'string' ||
+        typeof data.client_id !== 'string' ||
+        !Array.isArray(data.scopes) ||
+        !data.scopes.every(scope => scope === 'mcp:tools' || scope === 'mcp:resources')
+      ) {
+        throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid or expired access token');
+      }
 
-      if (!success) {
+      const userId = await factories.oauthFactory.trackUse(data.user_id, data.client_id);
+
+      if (!userId) {
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid or expired access token');
       }
 
       return {
         token,
-        clientId: data.clientId,
-        scopes: ['mcp:tools', 'mcp:resources'],
+        clientId: data.client_id,
+        scopes: data.scopes,
         expiresAt: data.exp,
-        extra: { userId: data.userId },
+        extra: { userId },
       };
     },
   };
@@ -72,6 +81,7 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
   app.get(
     '/.well-known/oauth-protected-resource/integration/mcp',
     (_req, res: Response<ProtectedResourceMetadataResponse>) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
       res.json({
         resource: `${process.env.API_URL}/integration/mcp`,
         authorization_servers: [
@@ -85,5 +95,6 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
     }
   );
 
+  app.options('/integration/mcp', (_req, res) => res.sendStatus(204));
   app.use('/integration/mcp', authMiddleware, (req, res) => handler(req, res, req.body));
 }
