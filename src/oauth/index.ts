@@ -169,7 +169,6 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         code_challenge_method,
       } = req.body || {};
 
-      console.log(req.context.user);
       if (
         req.context.user.accessTokenExpired ||
         !req.context.user.id
