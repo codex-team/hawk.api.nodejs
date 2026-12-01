@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Collection, ObjectId, OptionalId } from 'mongodb';
 import jwt from 'jsonwebtoken';
 import AbstractModel from './abstractModel';
@@ -18,9 +17,19 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
   public userId!: string;
 
   /**
-   * User agent id
+   * OAuth client identifier, supplied as a Client ID Metadata Document URL.
    */
   public clientId!: string;
+
+  /**
+   * Hostname from the redirect URI used when this grant was authorized.
+   */
+  public redirectHost!: string;
+
+  /**
+   * OAuth scopes granted to this client.
+   */
+  public scopes!: string[];
 
   /**
    * What client is allowed to do
@@ -30,7 +39,7 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
   /**
    * Label set by user
    */
-  public lable!: string;
+  public label!: string;
 
   /**
    * Last time the client interacted with hawk api
@@ -47,6 +56,16 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
    */
   public createdAt!: Date;
 
+  /**
+   * Current refresh-token identifier used to detect token reuse.
+   */
+  public jti!: string;
+
+  /**
+   * Time when this grant was revoked, or null while active.
+   */
+  public revokedAt!: Date | null;
+
   public collection!: Collection<OptionalId<OAuthClientDBScheme>>;
 
   constructor(oauthClient: OptionalId<OAuthClientDBScheme>) {
@@ -54,28 +73,35 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
     this.collection = this.dbConnection.collection<OptionalId<OAuthClientDBScheme>>('oauthClients');
   }
 
-  public async generateTokensPair(): Promise<TokensPair> {
+  /**
+   * Signs an access and refresh token pair for this stored grant.
+   *
+   * @param refreshJti - Refresh-token identifier; defaults to the grant's current JTI.
+   * @returns The newly signed MCP access and refresh tokens.
+   */
+  public async generateTokensPair(refreshJti: string = this.jti): Promise<TokensPair> {
     const accessToken = jwt.sign(
       {
-        userId: this.userId,
-        clientId: this.clientId,
+        user_id: this.userId,
+        client_id: this.clientId,
+        scopes: this.scopes,
       },
       process.env.JWT_SECRET_ACCESS_TOKEN as Secret,
       {
         expiresIn: '15m',
-        jwtid: this._id.toString(),
       }
     );
 
     const refreshToken = jwt.sign(
       {
-        userId: this.userId,
-        clientId: this.clientId,
+        user_id: this.userId,
+        client_id: this.clientId,
+        scopes: this.scopes,
       },
       process.env.JWT_SECRET_REFRESH_TOKEN as Secret,
       {
         expiresIn: '30d',
-        jwtid: this._id.toString(),
+        jwtid: refreshJti,
       }
     );
 
