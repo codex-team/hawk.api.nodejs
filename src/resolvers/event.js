@@ -159,7 +159,10 @@ module.exports = {
     async aiSuggestion({ projectId, _id: eventId, originalEventId }, _args, context) {
       const factory = getEventsFactory(context, projectId);
 
-      return askAiService.generateSuggestion(factory, eventId, originalEventId);
+      return askAiService.generateSuggestion(factory, eventId, originalEventId, {
+        userId: context.user && context.user.id,
+        projectId,
+      });
     },
 
     /**
