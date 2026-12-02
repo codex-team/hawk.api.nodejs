@@ -36,8 +36,9 @@ async function checkUserInWorkspaceByWorkspaceId(context: ResolverContextBase, w
  *
  * @param context - request context
  * @param projectId - project id
+ * @returns authorized workspace ID, or null without an authenticated actor
  */
-export async function checkUserInWorkspaceByProjectId(context: ResolverContextBase, projectId: string): Promise<void> {
+export async function checkUserInWorkspaceByProjectId(context: ResolverContextBase, projectId: string): Promise<string | null> {
   const userId = context.user.id;
 
   if (userId) {
@@ -47,7 +48,7 @@ export async function checkUserInWorkspaceByProjectId(context: ResolverContextBa
     if (!workspaceId) {
       throwError(new ForbiddenError('No workspace for this projectId'));
 
-      return;
+      return null;
     }
 
     const workspace = await context.factories.workspacesFactory.findById(workspaceId);
@@ -56,7 +57,11 @@ export async function checkUserInWorkspaceByProjectId(context: ResolverContextBa
     if (!workspaceMemberInfo) {
       throwError(new ForbiddenError('You have no access to this workspace'));
     }
+
+    return workspaceId;
   }
+
+  return null;
 }
 
 export default function requireUserInWorkspaceDirective(directiveName = 'requireUserInWorkspace') {

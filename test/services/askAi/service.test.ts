@@ -7,6 +7,8 @@ import { ctoInstruction } from '../../../src/services/askAi/instructions/cto';
 import { UNTRUSTED_DATA_MARKER_NAME } from '../../../src/services/askAi/security/spotlighting';
 import { SUGGESTION_FALLBACK_MESSAGE } from '../../../src/services/askAi/security/nonceEcho';
 
+jest.mock('../../../src/mongo', () => ({ databases: { hawk: null } }));
+
 jest.mock('../../../src/integrations/vercel-ai/', () => ({
   vercelAIApi: {
     complete: jest.fn(),
