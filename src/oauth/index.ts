@@ -274,29 +274,29 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         }
 
         if (
-          typeof data.user_id !== 'string' ||
-          typeof data.client_id !== 'string' ||
+          typeof data.userId !== 'string' ||
+          typeof data.clientId !== 'string' ||
           typeof data.jti !== 'string' ||
-          data.client_id !== client_id
+          data.clientId !== client_id
         ) {
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
         }
 
-        const grant = await factories.oauthFactory.findGrant(data.user_id, client_id);
+        const grant = await factories.oauthFactory.findGrant(data.userId, client_id);
 
         if (!grant || grant.revokedAt) {
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
         }
 
         if (grant.jti !== data.jti) {
-          await factories.oauthFactory.revoke(data.user_id, client_id);
+          await factories.oauthFactory.revoke(data.userId, client_id);
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
         }
 
-        const response = await createTokenResponse(data.user_id, client_id, data.jti);
+        const response = await createTokenResponse(data.userId, client_id, data.jti);
 
         if (!response) {
-          await factories.oauthFactory.revoke(data.user_id, client_id);
+          await factories.oauthFactory.revoke(data.userId, client_id);
           console.warn(`[OAuth] couldn't rotate refresh token for client: ${client_id}`);
 
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });

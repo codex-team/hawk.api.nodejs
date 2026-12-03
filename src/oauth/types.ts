@@ -1,6 +1,8 @@
 
 /* eslint-disable @typescript-eslint/camelcase, camelcase */
 
+import { UserJWTData } from "src/types/graphql";
+
 /**
  * Parameters for {@link https://datatracker.ietf.org/doc/html/rfc9728#name-protected-resource-metadata-r | Protected Resource Metadata Response}
  */
@@ -39,14 +41,11 @@ export type ClientInformationResponse = {
 /**
  * Additional data encoded into tokens issued for OAuth
  */
-export type OAuthJWTData = {
-  /** User identifier bound to this grant */
-  user_id: string;
-
+export type OAuthJWTData = UserJWTData & {
   /**
    * Client identifier
    */
-  client_id: string;
+  clientId: string;
 
   /** Granted MCP scopes */
   scopes?: string[];
