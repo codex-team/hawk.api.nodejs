@@ -9,6 +9,7 @@ import { OAuthError, OAuthErrorCode } from '@modelcontextprotocol/server';
 import type { Response } from 'express';
 import type { OAuthJWTData, ProtectedResourceMetadataResponse } from '../../oauth/types';
 import type { AuthInfo, OAuthTokenVerifier } from '@modelcontextprotocol/server';
+import type { Secret } from 'jsonwebtoken';
 
 /**
  * Appends MCP route to Express App
@@ -28,22 +29,22 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
    */
   const tokenVerifier: OAuthTokenVerifier = {
     verifyAccessToken: async (token: string) => {
-      const data = verifyJWT<OAuthJWTData>(token, 'access');
+      const data = verifyJWT<OAuthJWTData>(token, process.env.JWT_OAUTH_SECRET_ACCESS_TOKEN as Secret);
 
       if (!data) {
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid or expired access token');
       }
 
       if (
-        typeof data.user_id !== 'string' ||
-        typeof data.client_id !== 'string' ||
+        typeof data.userId !== 'string' ||
+        typeof data.clientId !== 'string' ||
         !Array.isArray(data.scopes) ||
         !data.scopes.every(scope => scope === 'mcp:tools' || scope === 'mcp:resources')
       ) {
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid or expired access token');
       }
 
-      const userId = await factories.oauthFactory.trackUse(data.user_id, data.client_id);
+      const userId = await factories.oauthFactory.trackUse(data.userId, data.clientId);
 
       if (!userId) {
         throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid or expired access token');
@@ -51,7 +52,7 @@ export function appendMCPRoutes(app: express.Application, factories: ContextFact
 
       return {
         token,
-        clientId: data.client_id,
+        clientId: data.clientId,
         scopes: data.scopes,
         expiresAt: data.exp,
         extra: { userId },

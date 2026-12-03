@@ -45,8 +45,8 @@ describe('OAuth routes', () => {
   }
 
   beforeEach(() => {
-    process.env.JWT_SECRET_ACCESS_TOKEN = accessSecret;
-    process.env.JWT_SECRET_REFRESH_TOKEN = refreshSecret;
+    process.env.JWT_OAUTH_SECRET_ACCESS_TOKEN = accessSecret;
+    process.env.JWT_OAUTH_SECRET_REFRESH_TOKEN = refreshSecret;
     process.env.OAUTH_REQUEST_STORE_TYPE = 'memory';
     requestBody = {};
 

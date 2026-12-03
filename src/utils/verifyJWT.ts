@@ -11,11 +11,7 @@ import type { UserJWTData } from '../types/graphql';
  * @param tokenType type of token to verify
  * @returns UserJWTData or null if JWT can not be verified
  */
-export function verifyJWT<T extends object = UserJWTData>(token: string, tokenType: 'access' | 'refresh'): T | null {
-  const tokenSecret = (tokenType === 'access'
-    ? process.env.JWT_SECRET_ACCESS_TOKEN
-    : process.env.JWT_SECRET_REFRESH_TOKEN) as Secret;
-
+export function verifyJWT<T extends object = UserJWTData>(token: string, tokenSecret: Secret): T | null {
   try {
     return jwt.verify(
       token,

@@ -86,7 +86,7 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
         client_id: this.clientId,
         scopes: this.scopes,
       },
-      process.env.JWT_SECRET_ACCESS_TOKEN as Secret,
+      process.env.JWT_OAUTH_SECRET_ACCESS_TOKEN as Secret,
       {
         expiresIn: '15m',
       }
@@ -98,7 +98,7 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
         client_id: this.clientId,
         scopes: this.scopes,
       },
-      process.env.JWT_SECRET_REFRESH_TOKEN as Secret,
+      process.env.JWT_OAUTH_SECRET_REFRESH_TOKEN as Secret,
       {
         expiresIn: '30d',
         jwtid: refreshJti,
