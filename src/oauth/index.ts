@@ -10,6 +10,7 @@ import { isLoopback } from './helpers/isLoopback';
 import type { Request, Response } from 'express';
 import type { OAuthRequest, OAuthTokenRequest, TokenResponse } from '@hawk.so/types';
 import type { ContextFactories } from '../types/graphql';
+import type { Secret } from 'jsonwebtoken';
 import type {
   AuthorizationServerMetadataResponse,
   ClientInformationResponse,
@@ -267,7 +268,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
           return res.status(400).json({ error: OAuthErrorCode.invalidRequest });
         }
 
-        const data = verifyJWT<OAuthJWTData>(refresh_token, 'refresh');
+        const data = verifyJWT<OAuthJWTData>(refresh_token, process.env.JWT_OAUTH_SECRET_REFRESH_TOKEN as Secret);
 
         if (!data) {
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });

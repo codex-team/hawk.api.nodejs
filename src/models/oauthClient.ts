@@ -82,8 +82,8 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
   public async generateTokensPair(refreshJti: string = this.jti): Promise<TokensPair> {
     const accessToken = jwt.sign(
       {
-        user_id: this.userId,
-        client_id: this.clientId,
+        userId: this.userId,
+        clientId: this.clientId,
         scopes: this.scopes,
       },
       process.env.JWT_OAUTH_SECRET_ACCESS_TOKEN as Secret,
@@ -94,8 +94,8 @@ export default class OAuthClientModel extends AbstractModel<OptionalId<OAuthClie
 
     const refreshToken = jwt.sign(
       {
-        user_id: this.userId,
-        client_id: this.clientId,
+        userId: this.userId,
+        clientId: this.clientId,
         scopes: this.scopes,
       },
       process.env.JWT_OAUTH_SECRET_REFRESH_TOKEN as Secret,
