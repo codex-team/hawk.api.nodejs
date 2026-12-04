@@ -62,6 +62,15 @@ declare namespace NodeJS {
     SAML_STORE_TYPE?: string;
 
     /**
+     * OAuthRequest data store
+     *
+     * Determines which store implementation to use for OAuthRequest data:
+     * - 'redis' (default): Uses Redis store for multi-instance support
+     * - 'memory': Uses in-memory store (single instance only)
+     */
+    OAUTH_REQUEST_STORE_TYPE?: string;
+
+    /**
      * Redis connection URL
      * Used for caching and TimeSeries data
      *
