@@ -38,7 +38,7 @@ export interface EventsFactoryInterface {
    * @param {string | ObjectId} id event's id
    * @returns Event | null
    */
-  findById(id: string | ObjectId): Promise<Event | null>
+  findById(id: string | ObjectId): Promise<Event | null>;
 
   /**
    * Bulk set or clear mark for original events.
@@ -47,7 +47,7 @@ export interface EventsFactoryInterface {
    * @param enabled true to set mark, false to clear
    * @returns Promise<UpdateWriteOpResult>
    */
-  bulkSetEventMarks(eventIds: string[], mark: EventStatus, enabled: boolean): Promise<UpdateWriteOpResult>
+  bulkSetEventMarks(eventIds: string[], mark: EventStatus, enabled: boolean): Promise<UpdateWriteOpResult>;
 
   /**
    * Returns Event repetitions
@@ -56,7 +56,7 @@ export interface EventsFactoryInterface {
    * @param cursor pointer to the next repetition
    * @returns Promise<EventRepetitionsPortionSchema>
    */
-  getEventRepetitions(originalEventId: string | ObjectId, limit: number, cursor: number | null): Promise<EventRepetitionsPortionSchema>
+  getEventRepetitions(originalEventId: string | ObjectId, limit: number, cursor: number | null): Promise<EventRepetitionsPortionSchema>;
 
   /**
    * Returns events that grouped by day
@@ -67,8 +67,8 @@ export interface EventsFactoryInterface {
    * @param search Search query
    * @param release release name
    * @param asignee user id or __filter_unassigned__ / __filter_any_assignee__
-   * 
+   *
    * @returns Promise<DaylyEventsPortionSchema>
    */
-  findDailyEventsPortion(limit: number, paginationCursor: DailyEventsCursor | null, sort: EventSort, filters: EventsFilters, search: string, release: string | undefined, asignee: string | undefined): Promise<DaylyEventsPortionSchema>
+  findDailyEventsPortion(limit: number, paginationCursor: DailyEventsCursor | null, sort: EventSort, filters: EventsFilters, search: string, release: string | undefined, asignee: string | undefined): Promise<DaylyEventsPortionSchema>;
 }
