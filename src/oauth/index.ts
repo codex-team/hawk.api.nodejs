@@ -104,7 +104,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
         issuer: `${process.env.API_URL}`,
 
         authorization_endpoint:
-          `${process.env.GARAGE_URL}/authorize`,
+          `${process.env.API_URL}/authorize/oauth`,
 
         token_endpoint:
           `${process.env.API_URL}/token/oauth`,
@@ -129,6 +129,14 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
       });
     }
   );
+
+  /** Forward the authorization request to the Garage consent page. */
+  app.get('/authorize/oauth', (req, res) => {
+    const queryIndex = req.originalUrl.indexOf('?');
+    const query = queryIndex === -1 ? '' : req.originalUrl.slice(queryIndex);
+
+    res.redirect(`${process.env.GARAGE_URL}/authorize${query}`);
+  });
 
   /**
    * Dynamic Client Registration (DCR)
