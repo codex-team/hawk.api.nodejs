@@ -90,6 +90,37 @@ describe('OAuth routes', () => {
     return makeExpressRequest(app, 'POST', path);
   }
 
+  it('advertises an issuer-origin authorization endpoint that forwards the request to Garage', async () => {
+    const previousApiUrl = process.env.API_URL;
+    const previousGarageUrl = process.env.GARAGE_URL;
+    process.env.API_URL = 'https://api.example.com';
+    process.env.GARAGE_URL = 'https://garage.example.com';
+
+    try {
+      const metadata = await makeExpressRequest(app, 'GET', '/.well-known/oauth-authorization-server');
+      const authorizationEndpoint = new URL(metadata.body.authorization_endpoint);
+
+      expect(authorizationEndpoint.origin).toBe(new URL(metadata.body.issuer).origin);
+      const response = await makeExpressRequest(app, 'GET', authorizationEndpoint.pathname, {
+        redirect_uri: redirectUri,
+        state: 'state value',
+        code_challenge: codeChallenge,
+      });
+      const destination = new URL(response.body);
+
+      expect(response.status).toBe(302);
+      expect(destination.origin + destination.pathname).toBe('https://garage.example.com/authorize');
+      expect(destination.searchParams.get('redirect_uri')).toBe(redirectUri);
+      expect(destination.searchParams.get('state')).toBe('state value');
+      expect(destination.searchParams.get('code_challenge')).toBe(codeChallenge);
+    } finally {
+      if (previousApiUrl === undefined) delete process.env.API_URL;
+      else process.env.API_URL = previousApiUrl;
+      if (previousGarageUrl === undefined) delete process.env.GARAGE_URL;
+      else process.env.GARAGE_URL = previousGarageUrl;
+    }
+  });
+
   it.each([
     'javascript://localhost',
     'ftp://127.0.0.1/callback',
