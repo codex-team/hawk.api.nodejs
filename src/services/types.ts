@@ -1,4 +1,16 @@
 import { EventAddons, EventData } from '@hawk.so/types';
+import { ObjectId } from 'mongodb';
+import { DailyEventsCursor, DaylyEventsPortionSchema, EventRepetitionsPortionSchema, EventsFilters, UpdateWriteOpResult } from '../models/eventsFactory';
+
+/**
+ * Event status
+ */
+export type EventStatus = 'resolved' | 'ignored' | 'starred';
+
+/**
+ * Events sort order
+ */
+export type EventSort = 'BY_DATE' | 'BY_COUNT' | 'BY_AFFECTED_USERS';
 
 /**
  * Event type which is returned by events factory
@@ -20,4 +32,43 @@ export interface EventsFactoryInterface {
    * @returns {Promise<EventData<EventAddons>>} - event repetition
    */
   getEventRepetition(repetitionId: string, originalEventId: string): Promise<Event>;
+
+  /**
+   * Get original event
+   * @param {string | ObjectId} id event's id
+   * @returns Event | null
+   */
+  findById(id: string | ObjectId): Promise<Event | null>
+
+  /**
+   * Bulk set or clear mark for original events.
+   * @param eventIds original event ids
+   * @param mark event status ('resolved' | 'ignored' | 'starred')
+   * @param enabled true to set mark, false to clear
+   * @returns Promise<UpdateWriteOpResult>
+   */
+  bulkSetEventMarks(eventIds: string[], mark: EventStatus, enabled: boolean): Promise<UpdateWriteOpResult>
+
+  /**
+   * Returns Event repetitions
+   * @param originalEventId id of the original event
+   * @param limit count limitations
+   * @param cursor pointer to the next repetition
+   * @returns Promise<EventRepetitionsPortionSchema>
+   */
+  getEventRepetitions(originalEventId: string | ObjectId, limit: number, cursor: number | null): Promise<EventRepetitionsPortionSchema>
+
+  /**
+   * Returns events that grouped by day
+   * @param limit events count limitations
+   * @param paginationCursor object that contains boundary values of the last event in the previous portion
+   * @param sort events sort order
+   * @param filters marks by which events should be filtered (resolved, starred, ignored only; assignee is separate)
+   * @param search Search query
+   * @param release release name
+   * @param asignee user id or __filter_unassigned__ / __filter_any_assignee__
+   * 
+   * @returns Promise<DaylyEventsPortionSchema>
+   */
+  findDailyEventsPortion(limit: number, paginationCursor: DailyEventsCursor | null, sort: EventSort, filters: EventsFilters, search: string, release: string | undefined, asignee: string | undefined): Promise<DaylyEventsPortionSchema>
 }
