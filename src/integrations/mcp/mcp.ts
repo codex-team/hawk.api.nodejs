@@ -1,5 +1,5 @@
-import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { toNodeHandler } from '@modelcontextprotocol/node';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { ContextFactories } from 'src/types/graphql';
 
 import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
@@ -10,29 +10,12 @@ import type { NodeMcpRequestHandler } from '@modelcontextprotocol/node';
  * @param factories - context factories for database access
  * @returns configured MCP server
  */
-function createMCPServer(factories: ContextFactories) {
+const createMCPServer = (factories: ContextFactories) => {
   const server = new McpServer({
     name: 'server',
     version: '0.0.0',
     description: 'A test server',
   });
-
-  server.registerTool(
-    'hello_world',
-    {
-      description: 'A test tool to greet the user',
-    },
-    async () => {
-      return {
-        content: [
-          {
-            type: 'text' as const,
-            text: 'Hi',
-          },
-        ],
-      };
-    }
-  );
 
   return server;
 };
