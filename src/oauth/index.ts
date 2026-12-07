@@ -299,6 +299,7 @@ export function appendOAuthRoutes(app: express.Application, factories: ContextFa
 
         if (grant.jti !== data.jti) {
           await factories.oauthFactory.revoke(data.userId, client_id);
+
           return res.status(400).json({ error: OAuthErrorCode.invalidGrant });
         }
 

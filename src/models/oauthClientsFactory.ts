@@ -25,8 +25,12 @@ export default class OAuthClientsFactory extends AbstractModelFactory<OptionalId
     redirectHost: string
   ): Promise<void> {
     const refreshJti = randomUUID();
+
     await this.collection.updateOne(
-      { userId, clientId },
+      {
+        userId,
+        clientId,
+      },
       {
         $set: {
           redirectHost,
@@ -56,7 +60,10 @@ export default class OAuthClientsFactory extends AbstractModelFactory<OptionalId
    * @returns The OAuth grant, or null when it does not exist.
    */
   public async findGrant(userId: string, clientId: string): Promise<OAuthClientModel | null> {
-    const grant = await this.findOne({ userId, clientId });
+    const grant = await this.findOne({
+      userId,
+      clientId,
+    });
 
     return grant;
   }
@@ -77,7 +84,12 @@ export default class OAuthClientsFactory extends AbstractModelFactory<OptionalId
     newJti: string
   ): Promise<boolean> {
     const result = await this.collection.updateOne(
-      { userId, clientId, jti: oldJti, revokedAt: null },
+      {
+        userId,
+        clientId,
+        jti: oldJti,
+        revokedAt: null,
+      },
       { $set: { jti: newJti } }
     );
 
@@ -93,7 +105,11 @@ export default class OAuthClientsFactory extends AbstractModelFactory<OptionalId
    */
   public async revoke(userId: string, clientId: string): Promise<boolean> {
     const result = await this.collection.updateOne(
-      { userId, clientId, revokedAt: null },
+      {
+        userId,
+        clientId,
+        revokedAt: null,
+      },
       { $set: { revokedAt: new Date() } }
     );
 

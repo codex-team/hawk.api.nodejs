@@ -53,7 +53,10 @@ async function getAccessibleProject(
     throw new Error('Project not found or access denied');
   }
 
-  return { project, workspace };
+  return {
+    project,
+    workspace,
+  };
 }
 
 function sanitazeEvent(event: Event): Event {
@@ -62,13 +65,16 @@ function sanitazeEvent(event: Event): Event {
     payload: {
       ...event.payload,
       backtrace: limitBacktraceForDailyEventsList(event.payload.backtrace),
-    }
+    },
   };
 };
 
 function successResult(data: unknown) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data) }],
+    content: [ {
+      type: 'text' as const,
+      text: JSON.stringify(data),
+    } ],
     structuredContent: data as Record<string, unknown>,
   };
 }
@@ -77,7 +83,10 @@ function errorResult(error: unknown) {
   const message = error instanceof Error ? error.message : 'Request failed';
 
   return {
-    content: [{ type: 'text' as const, text: message }],
+    content: [ {
+      type: 'text' as const,
+      text: message,
+    } ],
     isError: true,
   };
 }
@@ -101,7 +110,10 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
       title: 'List projects',
       description: 'List projects in workspaces that the authenticated user belongs to.',
       inputSchema: z.object({}),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
     },
     async (_args) => {
       try {
@@ -146,13 +158,23 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
         projectId: z.string().describe('Project containing the event'),
         eventId: z.string().describe('Event ID'),
       }),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ projectId, eventId }) => {
       try {
         const userId = getAuthenticatedUserId(authorizationHeader);
+
         await getAccessibleProject(factories, userId, projectId);
-        const eventsFactory: EventsFactoryInterface = await getEventsFactory({ factories, user: { id: userId, accessTokenExpired: false } }, projectId);
+        const eventsFactory: EventsFactoryInterface = await getEventsFactory({
+          factories,
+          user: {
+            id: userId,
+            accessTokenExpired: false,
+          },
+        }, projectId);
         const event = await eventsFactory.findById(eventId);
 
         if (!event) {
@@ -177,16 +199,30 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
       inputSchema: z.object({
         projectId: z.string().describe('Project containing the event'),
         eventId: z.string().describe('Original event ID'),
-        limit: z.number().int().min(1).max(50).default(20),
-        cursor: z.number().optional().describe('Cursor returned by the previous page'),
+        limit: z.number().int()
+          .min(1)
+          .max(50)
+          .default(20),
+        cursor: z.number().optional()
+          .describe('Cursor returned by the previous page'),
       }),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ projectId, eventId, limit, cursor }) => {
       try {
         const userId = getAuthenticatedUserId(authorizationHeader);
+
         await getAccessibleProject(factories, userId, projectId);
-        const eventsFactory: EventsFactoryInterface = await getEventsFactory({ factories, user: { id: userId, accessTokenExpired: false } }, projectId);
+        const eventsFactory: EventsFactoryInterface = await getEventsFactory({
+          factories,
+          user: {
+            id: userId,
+            accessTokenExpired: false,
+          },
+        }, projectId);
         const portion = await eventsFactory.getEventRepetitions(eventId, limit, cursor || null);
 
         return successResult({
@@ -209,15 +245,27 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
       description: 'Get project details and the most recent unresolved event groups.',
       inputSchema: z.object({
         projectId: z.string().describe('Project ID'),
-        limit: z.number().int().min(1).max(50).default(10),
+        limit: z.number().int()
+          .min(1)
+          .max(50)
+          .default(10),
       }),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ projectId, limit }) => {
       try {
         const userId = getAuthenticatedUserId(authorizationHeader);
         const { project } = await getAccessibleProject(factories, userId, projectId);
-        const eventsFactory: EventsFactoryInterface = await getEventsFactory({ factories, user: { id: userId, accessTokenExpired: false } }, projectId);
+        const eventsFactory: EventsFactoryInterface = await getEventsFactory({
+          factories,
+          user: {
+            id: userId,
+            accessTokenExpired: false,
+          },
+        }, projectId);
         const portion = await eventsFactory.findDailyEventsPortion(limit, null, 'BY_DATE', { resolved: false }, '', undefined, undefined);
 
         return successResult({
@@ -250,19 +298,30 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
         status: z.enum(['resolved', 'ignored', 'starred']).describe('Status mark to change'),
         enabled: z.boolean().describe('True to set the mark, false to clear it'),
       }),
-      annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async ({ projectId, eventId, status, enabled }) => {
       try {
         const userId = getAuthenticatedUserId(authorizationHeader);
+
         await getAccessibleProject(factories, userId, projectId);
-        const eventsFactory: EventsFactoryInterface = getEventsFactory({ factories, user: { id: userId, accessTokenExpired: false } }, projectId);
+        const eventsFactory: EventsFactoryInterface = getEventsFactory({
+          factories,
+          user: {
+            id: userId,
+            accessTokenExpired: false,
+          },
+        }, projectId);
 
         if (!await eventsFactory.findById(eventId)) {
           throw new Error('Event not found');
         }
 
-        const result = await eventsFactory.bulkSetEventMarks([eventId], status, enabled);
+        const result = await eventsFactory.bulkSetEventMarks([ eventId ], status, enabled);
 
         return successResult({
           success: result.acknowledged,
