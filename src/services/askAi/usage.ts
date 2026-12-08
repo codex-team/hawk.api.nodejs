@@ -140,8 +140,8 @@ export async function writeAskAiTerminal(
 async function startCall(
   db: Db, userId: ObjectId, resolveWorkspace: () => Promise<ObjectId | null>
 ): Promise<ObjectId | null> {
-  const id = new ObjectId();
   const start = Date.now();
+  const id = new ObjectId();
   const deadline = start + 250;
   const attributionDeadline = start + 100;
   const workspaceId = await bounded('workspace lookup', resolveWorkspace(), attributionDeadline - Date.now());
@@ -156,7 +156,7 @@ async function startCall(
     _id: id,
     userId,
     workspaceId,
-    startedAt: new Date(),
+    startedAt: new Date(start),
     tierAtStart: tier ?? null,
     outcome: null,
     inputTokens: null,

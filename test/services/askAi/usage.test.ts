@@ -94,6 +94,42 @@ test('snapshots fresh plan charge, including a generated free plan id and unreso
   expect(saved.find((item) => item._id.equals(invalidId!))?.tierAtStart).toBeNull();
 });
 
+test('attribution crossing UTC midnight keeps the processing start on the original day', async () => {
+  const startedAt = new Date('2026-01-02T23:59:59.980Z');
+  const user = new ObjectId();
+  const workspace = new ObjectId();
+  const updateOne = jest.fn().mockResolvedValue({ acknowledged: true });
+  const fakeDb = {
+    collection: (name: string) => {
+      if (name === 'projects') {
+        return { findOne: async () => ({ workspaceId: workspace }) };
+      }
+      if (name === 'workspaces') {
+        return { aggregate: () => ({ toArray: async () => {
+          jest.setSystemTime(new Date('2026-01-03T00:00:00.010Z'));
+
+          return [ { charge: 20 } ];
+        } }) };
+      }
+
+      return { updateOne };
+    },
+  } as unknown as Db;
+
+  jest.useFakeTimers({ now: startedAt });
+
+  try {
+    const id = await startAskAiProjectCall(fakeDb, user, new ObjectId());
+
+    expect(id).not.toBeNull();
+    expect(updateOne).toHaveBeenCalledWith({ _id: id }, {
+      $setOnInsert: expect.objectContaining({ startedAt, workspaceId: workspace, tierAtStart: 'paid' }),
+    }, { upsert: true });
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test('a plan upgrade while the start write waits does not change the snapshot', async () => {
   const workspace = new ObjectId();
   const free = (await db.collection('plans').insertOne({ monthlyCharge: 0 })).insertedId;
