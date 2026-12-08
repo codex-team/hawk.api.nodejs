@@ -71,11 +71,12 @@ function stream(parts: unknown[]): void {
   });
 }
 
-async function facts(outcome?: string): Promise<any[]> {
+async function facts(outcome?: string, usage?: { inputTokens: number; outputTokens: number }): Promise<any[]> {
   for (let n = 0; n < 100; n++) {
     const records = await db.collection('askAiCalls').find({}).toArray();
 
-    if (!outcome || records.some((item) => item.outcome === outcome)) {
+    if (!outcome || records.some((item) => item.outcome === outcome &&
+      (!usage || (item.inputTokens === usage.inputTokens && item.outputTokens === usage.outputTokens)))) {
       return records;
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -364,23 +365,33 @@ test('SSE records a pending start before the answer finishes', async () => {
   expect(await facts('success')).toHaveLength(1);
 });
 
-test('SSE disconnect while pending records interruption without final usage', async () => {
+test.each([
+  { scenario: 'without final usage', usage: undefined },
+  { scenario: 'with final usage from the pending provider read', usage: { inputTokens: 100, outputTokens: 0 } },
+])('SSE disconnect records interruption $scenario', async ({ usage }) => {
   let closeConnection = (): void => {};
 
   (streamText as jest.Mock).mockReturnValue({
     fullStream: (async function * () {
       yield { type: 'text-delta', text: 'a long enough answer to escape the guard holdback' };
       closeConnection();
-      yield { type: 'finish', totalUsage: { inputTokens: 100, outputTokens: 20 } };
+      await facts('interrupted');
+
+      if (usage) {
+        yield { type: 'finish', totalUsage: usage };
+      }
     })(),
   });
-  await makeExpressRequest(app(), 'GET', '/integration/ai/stream', query(), (res) => {
+  const response = await makeExpressRequest(app(), 'GET', '/integration/ai/stream', query(), (res) => {
     closeConnection = () => { res.emit('close'); };
   });
-  const [record] = await facts('interrupted');
+  const records = await facts('interrupted', usage);
 
-  expect(record.inputTokens).toBeNull();
-  expect(record.outputTokens).toBeNull();
+  expect(response.status).toBe(200);
+  expect(response.body).toBe('data: {"type":"text-delta","delta":"a long enough answ"}\n\n');
+  expect(records).toHaveLength(1);
+  expect(records[0].inputTokens).toBe(usage?.inputTokens ?? null);
+  expect(records[0].outputTokens).toBe(usage?.outputTokens ?? null);
 });
 
 test('SSE keeps final usage observed before a guard rejection at flush', async () => {

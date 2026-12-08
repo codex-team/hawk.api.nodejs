@@ -56,23 +56,28 @@ function startAccounting(eventId: string, originalEventId: string, attribution?:
     return null;
   });
   let usage: AskAiUsage = {};
-  let finished = false;
+  let terminalOutcome: AskAiOutcome | undefined;
+  const persistTerminal = (outcome: AskAiOutcome, measured: AskAiUsage): void => {
+    ready.then(id => finishAskAiCall(db, id, outcome, measured)).catch(() => {
+      console.error('Ask AI accounting terminal write failed');
+    });
+  };
 
   return {
     ready,
     onUsage: (observed) => {
-      usage = observed;
+      if (terminalOutcome === undefined) {
+        usage = observed;
+      } else if (observed.inputTokens != null || observed.outputTokens != null) {
+        // A pending provider read can report final usage after the client disconnects.
+        persistTerminal(terminalOutcome, observed);
+      }
     },
     finish: (outcome) => {
-      if (finished) {
-        return;
+      if (terminalOutcome === undefined) {
+        terminalOutcome = outcome;
+        persistTerminal(outcome, usage);
       }
-      finished = true;
-      const measured = usage;
-
-      ready.then(id => finishAskAiCall(db, id, outcome, measured)).catch(() => {
-        console.error('Ask AI accounting terminal write failed');
-      });
     },
   };
 }
