@@ -1,5 +1,5 @@
 import { EventAddons, EventData } from '@hawk.so/types';
-import { ObjectId } from 'mongodb';
+import { ObjectId, UpdateResult } from 'mongodb';
 import { DailyEventsCursor, DaylyEventsPortionSchema, EventRepetitionsPortionSchema, EventsFilters, UpdateWriteOpResult } from '../models/eventsFactory';
 
 /**
@@ -31,23 +31,31 @@ export interface EventsFactoryInterface {
    * @param originalEventId - original event id
    * @returns {Promise<EventData<EventAddons>>} - event repetition
    */
-  getEventRepetition(repetitionId: string, originalEventId: string): Promise<Event>;
+  getEventRepetition(repetitionId: string, originalEventId: string): Promise<Event | null>;
 
   /**
    * Get original event
-   * @param {string | ObjectId} id event's id
-   * @returns Event | null
+   * @param id event's id
+   * @returns Promise<Event | null>
    */
   findById(id: string | ObjectId): Promise<Event | null>;
+
+  /**
+   * Sets the assignee of an original event.
+   * @param eventId id of the original event to update
+   * @param assigneeId assignee id for this event
+   * @returns Promise<UpdateResult>
+   */
+  updateAssignee(eventId: string, assigneeId: string): Promise<UpdateResult>;
 
   /**
    * Bulk set or clear mark for original events.
    * @param eventIds original event ids
    * @param mark event status ('resolved' | 'ignored' | 'starred')
    * @param enabled true to set mark, false to clear
-   * @returns Promise<UpdateWriteOpResult>
+   * @returns Promise<UpdateResult>
    */
-  bulkSetEventMarks(eventIds: string[], mark: EventStatus, enabled: boolean): Promise<UpdateWriteOpResult>;
+  bulkSetEventMarks(eventIds: string[], mark: EventStatus, enabled: boolean): Promise<UpdateResult>;
 
   /**
    * Returns Event repetitions
