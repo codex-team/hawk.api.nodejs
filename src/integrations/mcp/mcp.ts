@@ -1,6 +1,7 @@
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod/v4';
+import { enqueueAssigneeNotification } from '../../resolvers/helpers/bulkEventUtils';
 import getEventsFactory from '../../resolvers/helpers/eventsFactory';
 import { verifyJWT } from '../../utils/verifyJWT';
 
@@ -16,6 +17,29 @@ import type { ProjectDBScheme } from '@hawk.so/types';
 const ProjectToWorkspace = require('../../models/projectToWorkspace');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { limitBacktraceForDailyEventsList } = require('../../utils/eventPayloadLimits');
+
+/**
+ * Extracts IDs from the event route used by Garage.
+ *
+ * @param eventUrl - Pasted event link
+ * @returns The project, original event, and optional occurrence IDs
+ */
+function parseEventUrl(eventUrl: string): { projectId: string; eventId: string; repetitionId?: string } {
+  const url = URL.canParse(eventUrl) ? new URL(eventUrl) : null;
+  const match = url?.pathname.match(
+    /^\/project\/([a-f0-9]{24})\/event\/([a-f0-9]{24})(?:\/([a-f0-9]{24}))?(?:\/(?:overview|repetitions|daily|affected))?\/*$/i
+  );
+
+  if (!url || !['http:', 'https:'].includes(url.protocol) || !match) {
+    throw new Error('Expected a Hawk event URL with a project ID and event ID');
+  }
+
+  return {
+    projectId: match[1].toLowerCase(),
+    eventId: match[2].toLowerCase(),
+    repetitionId: match[3]?.toLowerCase(),
+  };
+}
 
 function getAuthenticatedUserId(authorizationHeader: string | null | undefined): string {
   const token = authorizationHeader?.slice(7);
@@ -59,12 +83,52 @@ async function getAccessibleProject(
   };
 }
 
+/**
+ * Lists projects in workspaces where the caller is a confirmed member.
+ *
+ * @param factories - Factories for workspace and user lookups
+ * @param userId - Authenticated user's ID
+ * @returns Projects the caller can access
+ */
+async function listAccessibleProjects(factories: ContextFactories, userId: string): Promise<{
+  id: string;
+  name: string;
+  workspaceId: string;
+  workspaceName: string;
+}[]> {
+  const user = await factories.usersFactory.findById(userId);
+
+  if (!user) {
+    throw new Error('User not found');
+  }
+
+  const workspaceIds = await user.getWorkspacesIds(Object.keys(user.workspaces || {}));
+  const projects = await Promise.all(workspaceIds.map(async (workspaceId) => {
+    const workspace = await factories.workspacesFactory.findById(workspaceId);
+
+    if (!workspace || !await workspace.getMemberInfo(userId)) {
+      return [];
+    }
+
+    const links: ProjectDBScheme[] = await new ProjectToWorkspace(workspaceId).getProjects();
+
+    return links.map((project) => ({
+      id: project._id.toString(),
+      name: project.name,
+      workspaceId,
+      workspaceName: workspace.name,
+    }));
+  }));
+
+  return projects.flat();
+}
+
 function sanitazeEvent(event: Event): Event {
   return {
     _id: event._id,
     payload: {
       ...event.payload,
-      backtrace: limitBacktraceForDailyEventsList(event.payload.backtrace),
+      backtrace: limitBacktraceForDailyEventsList(event.payload?.backtrace),
     },
   };
 };
@@ -118,31 +182,9 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
     async (_args) => {
       try {
         const userId = getAuthenticatedUserId(authorizationHeader);
-        const user = await factories.usersFactory.findById(userId);
+        const projects = await listAccessibleProjects(factories, userId);
 
-        if (!user) {
-          throw new Error('User not found');
-        }
-
-        const workspaceIds = await user.getWorkspacesIds(Object.keys(user.workspaces || {}));
-        const projects = await Promise.all(workspaceIds.map(async (workspaceId) => {
-          const workspace = await factories.workspacesFactory.findById(workspaceId);
-
-          if (!workspace || !await workspace.getMemberInfo(userId)) {
-            return [];
-          }
-
-          const links: ProjectDBScheme[] = await new ProjectToWorkspace(workspaceId).getProjects();
-
-          return links.map((project) => ({
-            id: project._id.toString(),
-            name: project.name,
-            workspaceId: workspaceId,
-            workspaceName: workspace.name,
-          }));
-        }));
-
-        return successResult({ projects: projects.flat() });
+        return successResult({ projects });
       } catch (error) {
         return errorResult(error);
       }
@@ -192,45 +234,141 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
   );
 
   server.registerTool(
-    'get_event_repetitions',
+    'get_event_details_by_url',
     {
-      title: 'Get event repetitions',
-      description: 'Get a page of occurrences for an event in an accessible project.',
+      title: 'Get event details by URL',
+      description: 'Get details for a Hawk event or a specific occurrence from a pasted event URL.',
       inputSchema: z.object({
-        projectId: z.string().describe('Project containing the event'),
-        eventId: z.string().describe('Original event ID'),
-        limit: z.number().int()
+        eventUrl: z.string().trim()
           .min(1)
-          .max(50)
-          .default(20),
-        cursor: z.number().optional()
-          .describe('Cursor returned by the previous page'),
+          .describe('Pasted Hawk event URL'),
       }),
       annotations: {
         readOnlyHint: true,
         openWorldHint: false,
       },
     },
-    async ({ projectId, eventId, limit, cursor }) => {
+    async ({ eventUrl }) => {
       try {
         const userId = getAuthenticatedUserId(authorizationHeader);
+        const { projectId, eventId, repetitionId } = parseEventUrl(eventUrl);
 
         await getAccessibleProject(factories, userId, projectId);
-        const eventsFactory: EventsFactoryInterface = await getEventsFactory({
+        const eventsFactory: EventsFactoryInterface = getEventsFactory({
           factories,
           user: {
             id: userId,
             accessTokenExpired: false,
           },
         }, projectId);
-        const portion = await eventsFactory.getEventRepetitions(eventId, limit, cursor || null);
+        const event = repetitionId && repetitionId !== eventId
+          ? await eventsFactory.getEventRepetition(repetitionId, eventId)
+          : await eventsFactory.findById(eventId);
+
+        if (!event) {
+          throw new Error('Event not found');
+        }
 
         return successResult({
-          repetitions: portion.repetitions.map((event) => ({
-            id: event.originalEventId,
-            timestamp: event.originalTimestamp,
+          event: sanitazeEvent(event),
+          projectId,
+          originalEventId: eventId,
+        });
+      } catch (error) {
+        return errorResult(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'list_project_workspace_users',
+    {
+      title: 'List users in the project workspace',
+      description: 'List confirmed users in the project workspace, including their IDs for event assignment.',
+      inputSchema: z.object({
+        projectId: z.string().describe('Project ID'),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ projectId }) => {
+      try {
+        const userId = getAuthenticatedUserId(authorizationHeader);
+        const { project, workspace } = await getAccessibleProject(factories, userId, projectId);
+        const members = await workspace.getMembers();
+        const memberIds = members.flatMap((member) => 'userId' in member ? [ member.userId.toString() ] : []);
+        const users = await factories.usersFactory.findManyByIds(memberIds);
+
+        return successResult({
+          workspaceId: project.workspaceId.toString(),
+          users: users.map((user) => ({
+            id: user._id.toString(),
+            name: user.name,
+            email: user.email,
           })),
-          nextCursor: portion.nextCursor?.toString(),
+        });
+      } catch (error) {
+        return errorResult(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'assign_user_to_event',
+    {
+      title: 'Assign a user to an event',
+      description: 'Set the assignee of an event group to a confirmed member of the project workspace.',
+      inputSchema: z.object({
+        projectId: z.string().describe('Project containing the event'),
+        eventId: z.string().describe('Original event ID'),
+        assigneeId: z.string().describe('Workspace user ID from list_project_workspace_users'),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ projectId, eventId, assigneeId }) => {
+      try {
+        const userId = getAuthenticatedUserId(authorizationHeader);
+        const { workspace } = await getAccessibleProject(factories, userId, projectId);
+        const assignee = await factories.usersFactory.findById(assigneeId);
+
+        if (!assignee || !await workspace.getMemberInfo(assigneeId)) {
+          throw new Error('Assignee is not a member of the project workspace');
+        }
+
+        const eventsFactory: EventsFactoryInterface = getEventsFactory({
+          factories,
+          user: {
+            id: userId,
+            accessTokenExpired: false,
+          },
+        }, projectId);
+        const result = await eventsFactory.updateAssignee(eventId, assigneeId);
+
+        if (!result.acknowledged || result.matchedCount === 0) {
+          throw new Error('Unable to assign event. Check that the original event exists in this project.');
+        }
+
+        if (result.modifiedCount > 0) {
+          enqueueAssigneeNotification({
+            assigneeData: assignee,
+            assigneeId,
+            projectId,
+            whoAssignedId: userId,
+            eventId,
+          });
+        }
+
+        return successResult({
+          success: true,
+          projectId,
+          eventId,
+          assigneeId,
         });
       } catch (error) {
         return errorResult(error);
