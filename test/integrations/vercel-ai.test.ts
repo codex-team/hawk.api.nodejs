@@ -1,7 +1,7 @@
 import '../../src/env-test';
 import { generateText, streamText } from 'ai';
 import { vercelAIApi } from '../../src/integrations/vercel-ai/';
-import { SUGGESTION_FALLBACK_MESSAGE } from '../../src/services/askAi/service';
+import { SUGGESTION_FALLBACK_MESSAGE } from '../../src/services/askAi/security/nonceEcho';
 
 jest.mock('ai', () => ({
   generateText: jest.fn(),
@@ -39,6 +39,35 @@ describe('VercelAIApi', () => {
       });
       expect(result).toBe('model output');
     });
+  });
+
+  it('reports final completion usage privately, including a zero and missing direction', async () => {
+    (generateText as jest.Mock).mockResolvedValue({
+      text: 'answer',
+      totalUsage: { inputTokens: 0, outputTokens: undefined },
+      steps: [{ usage: { inputTokens: 999, outputTokens: 999 } }],
+    });
+    const onUsage = jest.fn();
+
+    await expect(vercelAIApi.complete({ system: testSystem, prompt: testPrompt, onUsage })).resolves.toBe('answer');
+    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 0, outputTokens: undefined });
+  });
+
+  it('reports final usage before an error finish without changing text', async () => {
+    (generateText as jest.Mock).mockResolvedValue({
+      text: 'answer', finishReason: 'error', totalUsage: { inputTokens: 9, outputTokens: 0 },
+    });
+    const observations: string[] = [];
+
+    const result = await vercelAIApi.complete({
+      system: testSystem,
+      prompt: testPrompt,
+      onUsage: () => { observations.push('usage'); },
+      onFailure: () => { observations.push('failure'); },
+    });
+
+    expect(result).toBe('answer');
+    expect(observations).toEqual(['usage', 'failure']);
   });
 
   describe('stream', () => {
@@ -103,6 +132,58 @@ describe('VercelAIApi', () => {
         { type: 'text-delta', delta: 'Answer ', },
         { type: 'text-delta', delta: 'continues', },
       ]);
+    });
+
+    it('reports only an observed final usage without changing public parts', async () => {
+      modelProduces([
+        { type: 'finish-step', usage: { inputTokens: 999, outputTokens: 999 } },
+        { type: 'text-delta', text: 'answer' },
+        { type: 'finish', totalUsage: { inputTokens: 0, outputTokens: undefined } },
+      ]);
+      const onUsage = jest.fn();
+      const parts = [];
+
+      for await (const part of vercelAIApi.stream({ system: testSystem, prompt: testPrompt, signal: testSignal, onUsage })) {
+        parts.push(part);
+      }
+      expect(parts).toEqual([{ type: 'text-delta', delta: 'answer' }]);
+      expect(onUsage).toHaveBeenCalledTimes(1);
+      expect(onUsage).toHaveBeenCalledWith({ inputTokens: 0, outputTokens: undefined });
+    });
+
+    it('reports usage before an error finish without adding public parts', async () => {
+      modelProduces([
+        { type: 'text-delta', text: 'answer' },
+        { type: 'finish', finishReason: 'error', totalUsage: { inputTokens: 9, outputTokens: 0 } },
+      ]);
+      const observations: string[] = [];
+      const parts = [];
+
+      for await (const part of vercelAIApi.stream({
+        system: testSystem,
+        prompt: testPrompt,
+        signal: testSignal,
+        onUsage: () => { observations.push('usage'); },
+        onFailure: () => { observations.push('failure'); },
+      })) {
+        parts.push(part);
+      }
+      expect(parts).toEqual([{ type: 'text-delta', delta: 'answer' }]);
+      expect(observations).toEqual(['usage', 'failure']);
+    });
+
+    it('does not consume final usage after the consumer stops', async () => {
+      modelProduces([
+        { type: 'text-delta', text: 'answer' },
+        { type: 'finish', totalUsage: { inputTokens: 100, outputTokens: 20 } },
+      ]);
+      const onUsage = jest.fn();
+
+      for await (const part of vercelAIApi.stream({ system: testSystem, prompt: testPrompt, signal: testSignal, onUsage })) {
+        expect(part.type).toBe('text-delta');
+        break;
+      }
+      expect(onUsage).not.toHaveBeenCalled();
     });
 
     it('should turn a model failure into an error part carrying the fallback message', async () => {
