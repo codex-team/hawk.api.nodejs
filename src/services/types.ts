@@ -8,6 +8,7 @@ export type Event = Pick<
   'catcherType' | 'timestamp' | 'totalCount' | 'usersAffected' | 'payload'
 > & {
   _id: string;
+
   /**
    * Synthesized in EventsFactory._composeEventWithRepetition from the original event's timestamp
    */
