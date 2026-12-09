@@ -123,7 +123,7 @@ async function listAccessibleProjects(factories: ContextFactories, userId: strin
   return projects.flat();
 }
 
-function sanitazeEvent(event: Event): Event {
+function sanitizeEvent(event: Event): Event {
   return {
     _id: event._id,
     payload: {
@@ -224,7 +224,7 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
         }
 
         return successResult({
-          event: sanitazeEvent(event),
+          event: sanitizeEvent(event),
           projectId,
         });
       } catch (error) {
@@ -270,7 +270,7 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
         }
 
         return successResult({
-          event: sanitazeEvent(event),
+          event: sanitizeEvent(event),
           projectId,
           originalEventId: eventId,
         });
@@ -413,7 +413,7 @@ const createMCPServer = (factories: ContextFactories, authorizationHeader?: stri
             workspaceId: project.workspaceId.toString(),
           },
           recentUnresolvedEvents: portion.dailyEvents.map((dailyEvent) => ({
-            event: sanitazeEvent(dailyEvent.event as any as Event),
+            event: sanitizeEvent(dailyEvent.event as any as Event),
             count: dailyEvent.count,
             lastSeenAt: dailyEvent.lastRepetitionTime,
           })),
