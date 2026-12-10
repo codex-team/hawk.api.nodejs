@@ -13,14 +13,13 @@ import type { AiStreamPart } from '@hawk.so/types';
  * @param req - Express request
  * @param res - Express response
  * @param projectId - project id from query parameters (may be `string[]` if repeated)
- * @returns Authenticated actor, project, and the resolved workspace if available; null after sending a refusal.
- * @throws If the access check fails for a reason other than a refusal.
+ * @returns user id and validated project id if authorized, `null` otherwise (response already sent)
  */
 async function authorizeProjectAccess(
   req: express.Request,
   res: express.Response,
   projectId: unknown
-): Promise<{ userId: string; projectId: string; workspaceId?: string } | null> {
+): Promise<{ userId: string; projectId: string } | null> {
   const userId = req.context?.user?.id;
 
   if (!userId) {
@@ -41,10 +40,8 @@ async function authorizeProjectAccess(
     return null;
   }
 
-  let workspaceId: string | null;
-
   try {
-    workspaceId = await checkUserInWorkspaceByProjectId(req.context, projectId);
+    await checkUserInWorkspaceByProjectId(req.context, projectId);
   } catch (error) {
     if (!(error instanceof ForbiddenError)) {
       throw error;
@@ -58,7 +55,6 @@ async function authorizeProjectAccess(
   return {
     userId,
     projectId,
-    workspaceId: workspaceId ?? undefined,
   };
 }
 
@@ -106,7 +102,7 @@ export function createAiStreamRouter(): express.Router {
       let stream;
 
       try {
-        stream = await askAiService.streamSuggestion(eventsFactory, eventId, originalEventId, abort.signal, authResult);
+        stream = await askAiService.streamSuggestion(eventsFactory, eventId, originalEventId, abort.signal);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'Event not found') {
           throw error;

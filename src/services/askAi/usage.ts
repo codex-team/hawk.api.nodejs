@@ -1,12 +1,10 @@
+import HawkCatcher from '@hawk.so/nodejs';
 import { Db, ObjectId } from 'mongodb';
+import { databases } from '../../mongo';
+import type { AiCallObserver, AiCallUsage } from '../../integrations/vercel-ai/observer';
 
 export type AskAiOutcome = 'success' | 'failure' | 'interrupted' | 'cached';
 export type AskAiTier = 'free' | 'paid' | null;
-
-export interface AskAiUsage {
-  inputTokens?: number | null;
-  outputTokens?: number | null;
-}
 
 export interface AskAiCall {
   _id: ObjectId;
@@ -20,10 +18,35 @@ export interface AskAiCall {
 }
 
 /**
+ * Identifiers needed to start recording one suggestion call.
+ *
+ * Invalid or missing values leave the call unrecorded.
+ */
+export interface AskAiUsageOptions {
+  userId?: string | ObjectId;
+  projectId?: string | ObjectId;
+  eventId?: string | ObjectId;
+  originalEventId?: string | ObjectId;
+}
+
+/**
+ * Report a tracking failure to Hawk without leaking payloads.
+ *
+ * @param message - Operation description, free of prompts and answers.
+ */
+function report(message: string): void {
+  try {
+    HawkCatcher.send(new Error(message));
+  } catch {
+    // A reporter failure must not affect the suggestion or the write deadline.
+  }
+}
+
+/**
  * Apply a deadline without cancelling the underlying operation.
  *
  * @typeParam T - Operation result.
- * @param operation - Operation name used in failure logs.
+ * @param operation - Operation name used in failure reports.
  * @param work - In-flight promise.
  * @param milliseconds - Remaining time budget in milliseconds.
  * @returns The result, or undefined on failure or timeout.
@@ -36,13 +59,13 @@ async function bounded<T>(operation: string, work: Promise<T>, milliseconds: num
       work,
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => {
-          console.error(`Ask AI accounting ${operation} timed out`);
+          report(`Ask AI usage ${operation} timed out`);
           resolve(undefined);
         }, Math.max(0, milliseconds));
       }),
     ]);
   } catch {
-    console.error(`Ask AI accounting ${operation} failed`);
+    report(`Ask AI usage ${operation} failed`);
 
     return undefined;
   } finally {
@@ -113,7 +136,7 @@ export async function writeAskAiStart(db: Db, call: AskAiCall): Promise<void> {
  * @throws If the database update fails.
  */
 export async function writeAskAiTerminal(
-  db: Db, id: ObjectId, outcome: AskAiOutcome, usage: AskAiUsage
+  db: Db, id: ObjectId, outcome: AskAiOutcome, usage: AiCallUsage
 ): Promise<void> {
   const valid = (value: number | null | undefined): number | null =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -130,69 +153,154 @@ export async function writeAskAiTerminal(
 }
 
 /**
- * Use one deadline for attribution and start persistence.
+ * Read an ID-shaped value.
  *
- * @param db - Hawk database.
- * @param userId - Authenticated actor ID.
- * @param resolveWorkspace - Resolves the workspace within the attribution budget.
- * @returns The acknowledged invocation ID, or null if no start could be recorded.
+ * @param value - Candidate ID.
+ * @returns The ObjectId, or undefined when the value is not one.
  */
-async function startCall(
-  db: Db, userId: ObjectId, resolveWorkspace: () => Promise<ObjectId | null>
-): Promise<ObjectId | null> {
-  const start = Date.now();
-  const id = new ObjectId();
-  const deadline = start + 250;
-  const attributionDeadline = start + 100;
-  const workspaceId = await bounded('workspace lookup', resolveWorkspace(), attributionDeadline - Date.now());
-
-  if (!workspaceId) {
-    return null;
+function toObjectId(value: string | ObjectId | undefined): ObjectId | undefined {
+  if (value instanceof ObjectId) {
+    return value;
   }
 
-  const remaining = attributionDeadline - Date.now();
-  const tier = remaining > 0 ? await bounded('tier lookup', lookupTier(db, workspaceId), remaining) : null;
-  const call: AskAiCall = {
-    _id: id,
-    userId,
-    workspaceId,
-    startedAt: new Date(start),
-    tierAtStart: tier ?? null,
-    outcome: null,
-    inputTokens: null,
-    outputTokens: null,
-  };
-  const result = await bounded('start', writeAskAiStart(db, call).then(() => true), deadline - Date.now());
-
-  return result === true ? id : null;
+  return typeof value === 'string' && ObjectId.isValid(value) ? new ObjectId(value) : undefined;
 }
 
 /**
- * Record a start for an already resolved workspace.
+ * One recorded Ask AI invocation.
  *
- * @param db - Hawk database.
- * @param userId - Authenticated actor ID.
- * @param workspaceId - Already resolved workspace ID.
- * @returns The acknowledged invocation ID, or null if no start could be recorded.
+ * Starts in the constructor, resolves attribution itself and accepts terminal
+ * observations through {@link AskAiUsage.finish} and {@link AskAiUsage.observer}.
+ * Nothing here blocks the caller's response: every write is fire-and-forget
+ * within its budget.
  */
-export async function startAskAiCall(db: Db, userId: ObjectId, workspaceId: ObjectId): Promise<ObjectId | null> {
-  return startCall(db, userId, async () => workspaceId);
-}
+export class AskAiUsage {
+  /**
+   * Resolves when the start attempt settles: to the recorded invocation ID,
+   * or to null when nothing is being recorded.
+   *
+   * Response paths never await it; terminal writes use it for ordering.
+   */
+  public readonly ready: Promise<ObjectId | null>;
 
-/**
- * Resolve attribution and record a project suggestion start.
- *
- * @param db - Hawk database.
- * @param userId - Authenticated actor ID.
- * @param projectId - ID of the stored project.
- * @param knownWorkspaceId - Workspace supplied by the caller, when already resolved.
- * @returns The acknowledged invocation ID, or null if no start could be recorded.
- */
-export async function startAskAiProjectCall(
-  db: Db, userId: ObjectId, projectId: ObjectId, knownWorkspaceId?: ObjectId
-): Promise<ObjectId | null> {
-  return startCall(db, userId, async () => {
-    const value: unknown = knownWorkspaceId ?? (await db.collection('projects').findOne(
+  /**
+   * Observer the integration reports provider measurements through.
+   */
+  public readonly observer: AiCallObserver;
+
+  /**
+   * First terminal outcome observed, once any observation arrives.
+   */
+  private terminalOutcome?: AskAiOutcome;
+
+  /**
+   * Database selected at the start of this invocation.
+   */
+  private readonly db: Db | null;
+
+  /**
+   * Usage observed before the terminal outcome, if any.
+   */
+  private usage: AiCallUsage = {};
+
+  /**
+   * Start recording one suggestion call.
+   *
+   * Malformed IDs, a missing actor or an unavailable database leave the
+   * instance inert: the observer and finish become no-ops.
+   *
+   * @param options - Actor and identities of the call being made.
+   */
+  constructor(options: AskAiUsageOptions) {
+    const db = this.db = databases.hawk;
+    const userId = toObjectId(options.userId);
+    const projectId = toObjectId(options.projectId);
+    const eventId = toObjectId(options.eventId);
+    const originalEventId = toObjectId(options.originalEventId);
+
+    this.observer = {
+      onUsage: (observed: AiCallUsage): void => {
+        if (this.terminalOutcome === undefined) {
+          this.usage = observed;
+        } else if (observed.inputTokens != null || observed.outputTokens != null) {
+          // A pending provider read can report final usage after the outcome latched.
+          this.persist(this.terminalOutcome, observed);
+        }
+      },
+      onFailure: (): void => this.finish('failure'),
+    };
+
+    this.ready = db && userId && projectId && eventId && originalEventId
+      ? this.start(db, userId, projectId).catch(() => {
+        report('Ask AI usage start failed');
+
+        return null;
+      })
+      : Promise.resolve(null);
+  }
+
+  /**
+   * Record the first terminal outcome and any usage observed before it.
+   *
+   * @param outcome - First observed terminal outcome.
+   */
+  public finish(outcome: AskAiOutcome): void {
+    if (this.terminalOutcome === undefined) {
+      this.terminalOutcome = outcome;
+      this.persist(outcome, this.usage);
+    }
+  }
+
+  /**
+   * Resolve attribution and persist the start.
+   *
+   * The invocation ID is assigned and startedAt captured before any
+   * attribution read, so the reporting day is the processing start.
+   * Only a start acknowledged within its budget can receive terminal writes.
+   *
+   * @param db - Hawk database.
+   * @param userId - Authenticated actor ID.
+   * @param projectId - ID of the stored project the suggestion is about.
+   * @returns The acknowledged invocation ID, or null if no start was acknowledged.
+   */
+  private async start(db: Db, userId: ObjectId, projectId: ObjectId): Promise<ObjectId | null> {
+    const start = Date.now();
+    const id = new ObjectId();
+    const deadline = start + 250;
+    const attributionDeadline = start + 100;
+    const workspaceId = await bounded('workspace lookup', this.resolveWorkspace(db, projectId), attributionDeadline - Date.now());
+
+    if (!workspaceId) {
+      return null;
+    }
+
+    const remaining = attributionDeadline - Date.now();
+    const tier = remaining > 0 ? await bounded('tier lookup', lookupTier(db, workspaceId), remaining) : null;
+    const call: AskAiCall = {
+      _id: id,
+      userId,
+      workspaceId,
+      startedAt: new Date(start),
+      tierAtStart: tier ?? null,
+      outcome: null,
+      inputTokens: null,
+      outputTokens: null,
+    };
+
+    const acknowledged = await bounded('start', writeAskAiStart(db, call).then(() => true), deadline - Date.now());
+
+    return acknowledged ? id : null;
+  }
+
+  /**
+   * Look up the workspace assigned to the stored project.
+   *
+   * @param db - Hawk database.
+   * @param projectId - ID of the stored project.
+   * @returns The workspace ID, or null when it cannot be resolved.
+   */
+  private async resolveWorkspace(db: Db, projectId: ObjectId): Promise<ObjectId | null> {
+    const value: unknown = (await db.collection('projects').findOne(
       { _id: projectId }, {
         projection: {
           _id: 0,
@@ -206,19 +314,21 @@ export async function startAskAiProjectCall(
     }
 
     return typeof value === 'string' && /^[a-f\d]{24}$/i.test(value) ? new ObjectId(value) : null;
-  });
-}
+  }
 
-/**
- * Attempt the terminal write without delaying the response.
- *
- * @param db - Hawk database.
- * @param id - Acknowledged invocation ID, or null when no start was acknowledged.
- * @param outcome - First observed terminal outcome.
- * @param usage - Final provider measurements, when available.
- */
-export function finishAskAiCall(db: Db, id: ObjectId | null, outcome: AskAiOutcome, usage: AskAiUsage): void {
-  if (id) {
-    bounded('terminal', writeAskAiTerminal(db, id, outcome, usage), 250);
+  /**
+   * Write terminal facts once the start attempt has settled.
+   *
+   * @param outcome - Latched terminal outcome.
+   * @param usage - Final provider measurements, when available.
+   */
+  private persist(outcome: AskAiOutcome, usage: AiCallUsage): void {
+    this.ready.then((id) => {
+      if (id && this.db) {
+        return bounded('terminal', writeAskAiTerminal(this.db, id, outcome, usage), 250);
+      }
+
+      return undefined;
+    }).catch(() => report('Ask AI usage terminal write failed'));
   }
 }

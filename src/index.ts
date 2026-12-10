@@ -33,6 +33,7 @@ import RedisHelper from './redisHelper';
 import { appendSsoRoutes } from './sso';
 import { appendGitHubRoutes } from './integrations/github';
 import { appendAiAssistantRoutes } from './services/askAi';
+import { requestContext } from './utils/requestContext';
 
 /**
  * Option to enable playground
@@ -106,10 +107,12 @@ class HawkAPI {
 
     /**
      * Add context to the express request object to use its methods in any requests
+     * The shared request context exposes the authenticated actor downstream
      */
     this.app.use(async (req, res, next) => {
       req.context = await HawkAPI.createContext({ req } as ExpressContext);
-      next();
+
+      requestContext.run({ userId: req.context.user?.id }, next);
     });
 
     const billing = new Billing();

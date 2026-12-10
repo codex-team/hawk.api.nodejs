@@ -1,12 +1,26 @@
 import '../../src/env-test';
 import { generateText, streamText } from 'ai';
 import { vercelAIApi } from '../../src/integrations/vercel-ai/';
+import { aiCallObserver, type AiCallObserver } from '../../src/integrations/vercel-ai/observer';
 import { SUGGESTION_FALLBACK_MESSAGE } from '../../src/services/askAi/security/nonceEcho';
 
 jest.mock('ai', () => ({
   generateText: jest.fn(),
   streamText: jest.fn(),
 }));
+
+/**
+ * Track a transport call the way the services layer does: the observer is
+ * entered around the call and the integration reports through it.
+ *
+ * @typeParam T - Call result.
+ * @param observer - Observer to expose to the integration.
+ * @param work - Callback making the transport call.
+ * @returns The call result.
+ */
+function withObserver<T>(observer: AiCallObserver, work: () => T): T {
+  return aiCallObserver.run(observer, work);
+}
 
 describe('VercelAIApi', () => {
   const testSystem = 'system instruction';
@@ -39,35 +53,40 @@ describe('VercelAIApi', () => {
       });
       expect(result).toBe('model output');
     });
-  });
 
-  it('reports final completion usage privately, including a zero and missing direction', async () => {
-    (generateText as jest.Mock).mockResolvedValue({
-      text: 'answer',
-      totalUsage: { inputTokens: 0, outputTokens: undefined },
-      steps: [{ usage: { inputTokens: 999, outputTokens: 999 } }],
-    });
-    const onUsage = jest.fn();
+    it('reports final completion usage privately, including a zero and missing direction', async () => {
+      (generateText as jest.Mock).mockResolvedValue({
+        text: 'answer',
+        totalUsage: { inputTokens: 0, outputTokens: undefined },
+        steps: [{ usage: { inputTokens: 999, outputTokens: 999 } }],
+      });
+      const onUsage = jest.fn();
 
-    await expect(vercelAIApi.complete({ system: testSystem, prompt: testPrompt, onUsage })).resolves.toBe('answer');
-    expect(onUsage).toHaveBeenCalledWith({ inputTokens: 0, outputTokens: undefined });
-  });
-
-  it('reports final usage before an error finish without changing text', async () => {
-    (generateText as jest.Mock).mockResolvedValue({
-      text: 'answer', finishReason: 'error', totalUsage: { inputTokens: 9, outputTokens: 0 },
-    });
-    const observations: string[] = [];
-
-    const result = await vercelAIApi.complete({
-      system: testSystem,
-      prompt: testPrompt,
-      onUsage: () => { observations.push('usage'); },
-      onFailure: () => { observations.push('failure'); },
+      await withObserver({ onUsage, onFailure: jest.fn() }, () => vercelAIApi.complete({
+        system: testSystem,
+        prompt: testPrompt,
+      }));
+      expect(onUsage).toHaveBeenCalledWith({ inputTokens: 0, outputTokens: undefined });
     });
 
-    expect(result).toBe('answer');
-    expect(observations).toEqual(['usage', 'failure']);
+    it('reports final usage before an error finish without changing text', async () => {
+      (generateText as jest.Mock).mockResolvedValue({
+        text: 'answer', finishReason: 'error', totalUsage: { inputTokens: 9, outputTokens: 0 },
+      });
+      const observations: string[] = [];
+      const observer: AiCallObserver = {
+        onUsage: (): void => { observations.push('usage'); },
+        onFailure: (): void => { observations.push('failure'); },
+      };
+
+      const result = await withObserver(observer, () => vercelAIApi.complete({
+        system: testSystem,
+        prompt: testPrompt,
+      }));
+
+      expect(result).toBe('answer');
+      expect(observations).toEqual(['usage', 'failure']);
+    });
   });
 
   describe('stream', () => {
@@ -89,16 +108,19 @@ describe('VercelAIApi', () => {
     /**
      * Read everything the adapter yields for the test prompt
      *
-     * @returns {Promise<unknown[]>} suggestion parts, in order
+     * @param observer - Observer to expose while the stream is created
+     * @returns Promise of suggestion parts, in order
      */
-    async function readSuggestion(): Promise<unknown[]> {
-      const parts = [];
-
-      for await (const part of vercelAIApi.stream({
+    async function readSuggestion(observer?: AiCallObserver): Promise<unknown[]> {
+      const parts: unknown[] = [];
+      const createStream = (): ReturnType<typeof vercelAIApi.stream> => vercelAIApi.stream({
         system: testSystem,
         prompt: testPrompt,
         signal: testSignal,
-      })) {
+      });
+      const stream = observer ? withObserver(observer, createStream) : createStream();
+
+      for await (const part of stream) {
         parts.push(part);
       }
 
@@ -141,11 +163,8 @@ describe('VercelAIApi', () => {
         { type: 'finish', totalUsage: { inputTokens: 0, outputTokens: undefined } },
       ]);
       const onUsage = jest.fn();
-      const parts = [];
+      const parts = await readSuggestion({ onUsage, onFailure: jest.fn() });
 
-      for await (const part of vercelAIApi.stream({ system: testSystem, prompt: testPrompt, signal: testSignal, onUsage })) {
-        parts.push(part);
-      }
       expect(parts).toEqual([{ type: 'text-delta', delta: 'answer' }]);
       expect(onUsage).toHaveBeenCalledTimes(1);
       expect(onUsage).toHaveBeenCalledWith({ inputTokens: 0, outputTokens: undefined });
@@ -157,19 +176,39 @@ describe('VercelAIApi', () => {
         { type: 'finish', finishReason: 'error', totalUsage: { inputTokens: 9, outputTokens: 0 } },
       ]);
       const observations: string[] = [];
-      const parts = [];
+      const parts = await readSuggestion({
+        onUsage: (): void => { observations.push('usage'); },
+        onFailure: (): void => { observations.push('failure'); },
+      });
 
-      for await (const part of vercelAIApi.stream({
+      expect(parts).toEqual([{ type: 'text-delta', delta: 'answer' }]);
+      expect(observations).toEqual(['usage', 'failure']);
+    });
+
+    it('delivers usage observed after the consumer leaves the observer scope', async () => {
+      modelProduces([
+        { type: 'text-delta', text: 'answer' },
+        { type: 'finish', totalUsage: { inputTokens: 100, outputTokens: 20 } },
+      ]);
+      const onUsage = jest.fn();
+      const parts: unknown[] = [];
+      const stream = withObserver({ onUsage, onFailure: jest.fn() }, () => vercelAIApi.stream({
         system: testSystem,
         prompt: testPrompt,
         signal: testSignal,
-        onUsage: () => { observations.push('usage'); },
-        onFailure: () => { observations.push('failure'); },
-      })) {
+      }));
+
+      /**
+       * The consumer iterates outside the observer scope: a generator body
+       * runs during iteration, so the integration must have captured the
+       * observer when the stream was created
+       */
+      for await (const part of stream) {
         parts.push(part);
       }
+
       expect(parts).toEqual([{ type: 'text-delta', delta: 'answer' }]);
-      expect(observations).toEqual(['usage', 'failure']);
+      expect(onUsage).toHaveBeenCalledWith({ inputTokens: 100, outputTokens: 20 });
     });
 
     it('does not consume final usage after the consumer stops', async () => {
@@ -178,20 +217,27 @@ describe('VercelAIApi', () => {
         { type: 'finish', totalUsage: { inputTokens: 100, outputTokens: 20 } },
       ]);
       const onUsage = jest.fn();
+      const stream = withObserver({ onUsage, onFailure: jest.fn() }, () => vercelAIApi.stream({
+        system: testSystem,
+        prompt: testPrompt,
+        signal: testSignal,
+      }));
 
-      for await (const part of vercelAIApi.stream({ system: testSystem, prompt: testPrompt, signal: testSignal, onUsage })) {
+      for await (const part of stream) {
         expect(part.type).toBe('text-delta');
         break;
       }
       expect(onUsage).not.toHaveBeenCalled();
     });
 
-    it('should turn a model failure into an error part carrying the fallback message', async () => {
+    it('reports a model failure and forwards an error part with the fallback message', async () => {
       modelProduces([{ type: 'error', error: new Error('gateway unavailable') }]);
+      const onFailure = jest.fn();
 
-      await expect(readSuggestion()).resolves.toEqual([
+      await expect(readSuggestion({ onFailure, onUsage: jest.fn() })).resolves.toEqual([
         { type: 'error', errorText: SUGGESTION_FALLBACK_MESSAGE, },
       ]);
+      expect(onFailure).toHaveBeenCalledTimes(1);
     });
   });
 });

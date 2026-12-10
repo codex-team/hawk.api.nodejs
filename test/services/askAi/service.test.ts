@@ -2,6 +2,7 @@ import '../../../src/env-test';
 import HawkCatcher from '@hawk.so/nodejs';
 import { EventAddons, EventData } from '@hawk.so/types';
 import { AskAiService } from '../../../src/services/askAi/service';
+import type { EventsFactoryInterface } from '../../../src/services/types';
 import { vercelAIApi } from '../../../src/integrations/vercel-ai';
 import { ctoInstruction } from '../../../src/services/askAi/instructions/cto';
 import { UNTRUSTED_DATA_MARKER_NAME } from '../../../src/services/askAi/security/spotlighting';
@@ -52,7 +53,8 @@ describe('AskAiService', () => {
    * @param event - event repetition to resolve, or null when not found
    * @returns {object} stub factory
    */
-  const createEventsFactory = (event: { _id: string; payload: EventData<EventAddons> } | null): { getEventRepetition: jest.Mock } => ({
+  const createEventsFactory = (event: { _id: string; payload: EventData<EventAddons> } | null): EventsFactoryInterface => ({
+    projectId: '507f1f77bcf86cd799439011',
     getEventRepetition: jest.fn().mockResolvedValue(event),
   });
 
@@ -104,6 +106,7 @@ describe('AskAiService', () => {
 
     it('should normalize a thrown lookup failure to Event not found', async () => {
       const eventsFactory = {
+        projectId: '507f1f77bcf86cd799439011',
         getEventRepetition: jest.fn().mockRejectedValue(new Error(`Cant find event repetition for repetitionId: ${testEventId}`)),
       };
 

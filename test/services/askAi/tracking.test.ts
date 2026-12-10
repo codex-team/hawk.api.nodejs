@@ -4,10 +4,12 @@ import { get } from 'http';
 import { Db, MongoClient, ObjectId } from 'mongodb';
 import { generateText, streamText } from 'ai';
 import { graphql, GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import HawkCatcher from '@hawk.so/nodejs';
 import { databases } from '../../../src/mongo';
 import { createAiStreamRouter } from '../../../src/services/askAi/routes';
 import { makeExpressRequest } from '../../helpers/expressRequest';
 import * as holdback from '../../../src/services/askAi/security/holdback';
+import { requestContext } from '../../../src/utils/requestContext';
 import productionSchema from '../../../src/schema';
 
 jest.mock('../../../src/metrics', () => ({
@@ -20,8 +22,8 @@ jest.mock('ai', () => ({ generateText: jest.fn(), streamText: jest.fn() }));
 jest.mock('@hawk.so/nodejs', () => ({ __esModule: true, default: { send: jest.fn() } }));
 jest.mock('../../../src/resolvers/helpers/eventsFactory', () => ({
   __esModule: true,
-  default: jest.fn(() => ({ getEventRepetition: mockGetEvent })),
-  getEventsFactory: jest.fn(() => ({ getEventRepetition: mockGetEvent })),
+  default: jest.fn((_context, id) => ({ projectId: id, getEventRepetition: mockGetEvent })),
+  getEventsFactory: jest.fn((_context, id) => ({ projectId: id, getEventRepetition: mockGetEvent })),
 }));
 
 const mockGetEvent = jest.fn();
@@ -45,12 +47,26 @@ function context(): any {
   };
 }
 
+/**
+ * Run the given work with the authenticated actor in the request context,
+ * the way the server's middleware does for real requests.
+ *
+ * @typeParam T - Work result.
+ * @param work - Callback to run as the actor.
+ * @returns The work result.
+ */
+function asUser<T>(work: () => T): T {
+  return requestContext.run({ userId: userId.toHexString() }, work);
+}
+
 function app(): express.Application {
   const instance = express();
 
   instance.use((req: any, _res, next) => {
-    req.context = context();
-    next();
+    const ctx = context();
+
+    req.context = ctx;
+    requestContext.run({ userId: ctx.user.id }, next);
   });
   instance.use('/integration/ai', createAiStreamRouter());
 
@@ -113,7 +129,7 @@ beforeEach(async () => {
 
 test('GraphQL resolver records success and final usage with authorized actor and workspace', async () => {
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 100, outputTokens: 20 } });
-  const result = await resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context());
+  const result = await asUser(() => resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context()));
   const [record] = await facts('success');
 
   expect(result).toBe('answer');
@@ -146,12 +162,12 @@ test('GraphQL does not invoke suggestion for an unresolved parent event', async 
 
 test('production GraphQL refuses unauthorized project access before accounting', async () => {
   allowed = false;
-  const result = await graphql({
+  const result = await asUser(() => graphql({
     schema: productionSchema,
     source: 'query($project: ID!, $event: ID!, $original: ID!) { project(projectId: $project) { event(eventId: $event, originalEventId: $original) { aiSuggestion } } }',
     variableValues: { project: projectId.toHexString(), event: eventId.toHexString(), original: originalEventId.toHexString() },
     contextValue: context(),
-  });
+  }));
 
   expect(result.errors).toHaveLength(1);
   expect(result.data?.project).toBeNull();
@@ -168,12 +184,12 @@ test('production GraphQL resolves attribution for BSON and uppercase IDs without
   ctx.factories.projectsFactory.findById = jest.fn().mockResolvedValue({ _id: projectId, workspaceId });
   ctx.factories.workspacesFactory.findById = workspaceLookup;
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 100, outputTokens: 20 } });
-  const result = await graphql({
+  const result = await asUser(() => graphql({
     schema: productionSchema,
     source: 'query($project: ID!, $event: ID!, $original: ID!) { project(projectId: $project) { event(eventId: $event, originalEventId: $original) { aiSuggestion } } }',
     variableValues: { project: projectId.toHexString().toUpperCase(), event: eventId.toHexString(), original: originalEventId.toHexString() },
     contextValue: ctx,
-  });
+  }));
   const [record] = await facts('success');
 
   expect(result.errors).toBeUndefined();
@@ -197,12 +213,12 @@ test('production GraphQL records the same facts through Workspace.projects witho
   ctx.factories.workspacesFactory.findManyByIds = jest.fn().mockResolvedValue([{ _id: workspaceId }]);
   await db.collection(`projects:${workspaceId}`).insertOne({ projectId });
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 100, outputTokens: 20 } });
-  const result = await graphql({
+  const result = await asUser(() => graphql({
     schema: productionSchema,
     source: 'query($workspace: ID!, $event: ID!, $original: ID!) { workspaces(ids: [$workspace]) { projects { event(eventId: $event, originalEventId: $original) { aiSuggestion } } } }',
     variableValues: { workspace: workspaceId.toHexString(), event: eventId.toHexString(), original: originalEventId.toHexString() },
     contextValue: ctx,
-  });
+  }));
 
   expect(result.errors).toBeUndefined();
   expect(result.data).toEqual({ workspaces: [{ projects: [{ event: { aiSuggestion: 'answer' } }] }] });
@@ -220,7 +236,7 @@ test('missing project attribution preserves the answer without another authoriza
   await db.collection('projects').deleteOne({ _id: projectId });
   ctx.factories.workspacesFactory.findById = workspaceLookup;
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 100 } });
-  expect(await resolver({ projectId, _id: eventId, originalEventId }, {}, ctx)).toBe('answer');
+  expect(await asUser(() => resolver({ projectId, _id: eventId, originalEventId }, {}, ctx))).toBe('answer');
   expect(workspaceLookup).not.toHaveBeenCalled();
   expect(await facts()).toHaveLength(0);
 });
@@ -233,24 +249,32 @@ test('without an authenticated actor a service call leaves no accounting fact', 
 
 test('GraphQL empty and rejected answers are failures without changing their result', async () => {
   (generateText as jest.Mock).mockResolvedValueOnce({ text: '', totalUsage: { inputTokens: 0 } });
-  expect(await resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context())).toBe('');
+  expect(await asUser(() => resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context()))).toBe('');
   expect((await facts('failure'))[0].inputTokens).toBe(0);
   await db.collection('askAiCalls').deleteMany({});
   (generateText as jest.Mock).mockImplementationOnce(async ({ prompt }: { prompt: string }) => ({
     text: prompt.match(/<<UNTRUSTED_DIAGNOSTIC_DATA ([0-9a-f]{32})>>/)?.[1],
     totalUsage: { inputTokens: 50, outputTokens: 5 },
   }));
-  const result = await resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context());
+  const result = await asUser(() => resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context()));
 
   expect(result).toBe('Could not generate an answer.');
   expect((await facts('failure'))[0].outputTokens).toBe(5);
+});
+
+test('GraphQL records success when usable provider text matches the fallback message', async () => {
+  const text = 'Could not generate an answer.';
+
+  (generateText as jest.Mock).mockResolvedValue({ text });
+  expect(await asUser(() => resolver({ projectId, _id: eventId, originalEventId }, {}, context()))).toBe(text);
+  expect(await facts('success')).toHaveLength(1);
 });
 
 test('GraphQL preserves text and records usage on a provider error finish', async () => {
   (generateText as jest.Mock).mockResolvedValue({
     text: 'answer', finishReason: 'error', totalUsage: { inputTokens: 9, outputTokens: 0 },
   });
-  const result = await resolver({ projectId, _id: eventId, originalEventId }, {}, context());
+  const result = await asUser(() => resolver({ projectId, _id: eventId, originalEventId }, {}, context()));
   const [record] = await facts('failure');
 
   expect(result).toBe('answer');
@@ -439,8 +463,7 @@ test('SSE guard rejection latches failure before a subsequent close', async () =
   expect(await facts('failure')).toHaveLength(1);
 });
 
-test.each(['start', 'terminal'])('accounting %s failure preserves GraphQL and SSE results', async (failure) => {
-  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+test.each(['start', 'terminal'])('usage %s failure preserves GraphQL and SSE results', async (failure) => {
   const wrapped = new Proxy(db, {
     get(target, property) {
       if (property === 'collection') {
@@ -479,7 +502,7 @@ test.each(['start', 'terminal'])('accounting %s failure preserves GraphQL and SS
 
   databases.hawk = wrapped;
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 10 } });
-  expect(await resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context())).toBe('answer');
+  expect(await asUser(() => resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context()))).toBe('answer');
   stream([{ type: 'text-delta', text: 'answer' }]);
   const response = await makeExpressRequest(app(), 'GET', '/integration/ai/stream', query());
 
@@ -489,14 +512,14 @@ test.each(['start', 'terminal'])('accounting %s failure preserves GraphQL and SS
 
   expect(records).toHaveLength(failure === 'start' ? 0 : 2);
   expect(records.every((record) => record.outcome === null)).toBe(true);
-  expect(JSON.stringify(log.mock.calls)).not.toContain('private event answer prompt');
+  expect((HawkCatcher.send as jest.Mock).mock.calls.map(([error]) => error.message)).toEqual([
+    `Ask AI usage ${failure} failed`,
+    `Ask AI usage ${failure} failed`,
+  ]);
   databases.hawk = db;
-  log.mockRestore();
 });
 
-test.each(['start', 'terminal'])('accounting %s timeout preserves GraphQL and SSE results', async (failure) => {
-  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-
+test.each(['start', 'terminal'])('usage %s timeout preserves GraphQL and SSE results', async (failure) => {
   databases.hawk = new Proxy(db, {
     get(target, property) {
       if (property === 'collection') {
@@ -533,7 +556,7 @@ test.each(['start', 'terminal'])('accounting %s timeout preserves GraphQL and SS
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 10 } });
   const before = Date.now();
 
-  expect(await resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context())).toBe('answer');
+  expect(await asUser(() => resolver({ projectId: projectId.toHexString(), _id: eventId, originalEventId }, {}, context()))).toBe('answer');
   stream([{ type: 'text-delta', text: 'answer' }]);
   const response = await makeExpressRequest(app(), 'GET', '/integration/ai/stream', query());
 
@@ -545,7 +568,6 @@ test.each(['start', 'terminal'])('accounting %s timeout preserves GraphQL and SS
   expect(records).toHaveLength(failure === 'start' ? 0 : 2);
   expect(records.every((record) => record.outcome === null)).toBe(true);
   databases.hawk = db;
-  log.mockRestore();
 });
 
 test('SSE empty EOF and provider error record failure', async () => {

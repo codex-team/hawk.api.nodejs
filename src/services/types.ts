@@ -13,6 +13,11 @@ export type Event = {
  */
 export interface EventsFactoryInterface {
   /**
+   * Project the factory is scoped to: the identity of the events it resolves.
+   */
+  projectId: string;
+
+  /**
    * Get event repetition
    *
    * @param repetitionId - repetition id
