@@ -129,19 +129,19 @@ export async function writeAskAiStart(db: Db, call: AskAiCall): Promise<void> {
  * Fill unset terminal fields without creating a missing start.
  *
  * @param db - Hawk database.
- * @param id - Invocation ID of the recorded start.
+ * @param id - Invocation ID assigned before the start write.
  * @param outcome - First terminal outcome observed by the caller.
  * @param usage - Final provider token counts, if available.
- * @returns A promise that resolves when the update completes.
- * @throws If the database update fails.
+ * @returns Whether the acknowledged update matched the start.
+ * @throws If the update fails or is not acknowledged.
  */
 export async function writeAskAiTerminal(
   db: Db, id: ObjectId, outcome: AskAiOutcome, usage: AiCallUsage
-): Promise<void> {
+): Promise<boolean> {
   const valid = (value: number | null | undefined): number | null =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
-  await db.collection<AskAiCall>('askAiCalls').updateOne({ _id: id }, [
+  const result = await db.collection<AskAiCall>('askAiCalls').updateOne({ _id: id }, [
     {
       $set: {
         outcome: { $ifNull: ['$outcome', outcome] },
@@ -150,6 +150,12 @@ export async function writeAskAiTerminal(
       },
     },
   ]);
+
+  if (!result.acknowledged) {
+    throw new Error('Ask AI terminal write was not acknowledged');
+  }
+
+  return result.matchedCount === 1;
 }
 
 /**
@@ -176,8 +182,8 @@ function toObjectId(value: string | ObjectId | undefined): ObjectId | undefined 
  */
 export class AskAiUsage {
   /**
-   * Resolves when the start attempt settles: to the recorded invocation ID,
-   * or to null when nothing is being recorded.
+   * Resolves to the invocation ID once the start write settles or times out,
+   * or to null if no start write was attempted.
    *
    * Response paths never await it; terminal writes use it for ordering.
    */
@@ -256,12 +262,12 @@ export class AskAiUsage {
    *
    * The invocation ID is assigned and startedAt captured before any
    * attribution read, so the reporting day is the processing start.
-   * Only a start acknowledged within its budget can receive terminal writes.
+   * Keep the ID after a write failure or timeout: the start may have committed.
    *
    * @param db - Hawk database.
    * @param userId - Authenticated actor ID.
    * @param projectId - ID of the stored project the suggestion is about.
-   * @returns The acknowledged invocation ID, or null if no start was acknowledged.
+   * @returns The invocation ID, or null if attribution prevented a write.
    */
   private async start(db: Db, userId: ObjectId, projectId: ObjectId): Promise<ObjectId | null> {
     const start = Date.now();
@@ -287,9 +293,9 @@ export class AskAiUsage {
       outputTokens: null,
     };
 
-    const acknowledged = await bounded('start', writeAskAiStart(db, call).then(() => true), deadline - Date.now());
+    await bounded('start', writeAskAiStart(db, call), deadline - Date.now());
 
-    return acknowledged ? id : null;
+    return id;
   }
 
   /**
@@ -323,12 +329,14 @@ export class AskAiUsage {
    * @param usage - Final provider measurements, when available.
    */
   private persist(outcome: AskAiOutcome, usage: AiCallUsage): void {
-    this.ready.then((id) => {
+    this.ready.then(async (id) => {
       if (id && this.db) {
-        return bounded('terminal', writeAskAiTerminal(this.db, id, outcome, usage), 250);
-      }
+        const matched = await bounded('terminal', writeAskAiTerminal(this.db, id, outcome, usage), 250);
 
-      return undefined;
+        if (matched === false) {
+          report('Ask AI usage terminal update found no start');
+        }
+      }
     }).catch(() => report('Ask AI usage terminal write failed'));
   }
 }

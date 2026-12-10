@@ -82,7 +82,7 @@ test('starts are idempotent and terminal facts are independent first writes', as
     writeAskAiTerminal(db, first._id, 'success', { inputTokens: 0 }),
     writeAskAiTerminal(db, first._id, 'failure', { outputTokens: 20 }),
   ]);
-  await writeAskAiTerminal(db, first._id, 'interrupted', { inputTokens: 100, outputTokens: 30 });
+  await expect(writeAskAiTerminal(db, first._id, 'interrupted', { inputTokens: 100, outputTokens: 30 })).resolves.toBe(true);
   const saved = await db.collection<AskAiCall>('askAiCalls').findOne({ _id: first._id });
 
   expect(await db.collection('askAiCalls').countDocuments()).toBe(1);
@@ -96,7 +96,7 @@ test('starts are idempotent and terminal facts are independent first writes', as
 });
 
 test('terminal write cannot create a missing start', async () => {
-  await writeAskAiTerminal(db, new ObjectId(), 'success', { inputTokens: 10 });
+  await expect(writeAskAiTerminal(db, new ObjectId(), 'success', { inputTokens: 10 })).resolves.toBe(false);
   expect(await db.collection('askAiCalls').countDocuments()).toBe(0);
 });
 
@@ -299,16 +299,35 @@ test('project and tier lookups share the attribution deadline', async () => {
   expect(lastReport()).toBe('Ask AI usage tier lookup timed out');
 });
 
-test('late unacknowledged start remains pending', async () => {
+test.each([
+  { scenario: 'updates an existing start without waiting for acknowledgement', startCommitsFirst: true },
+  { scenario: 'reports a missing start without creating one', startCommitsFirst: false },
+])('terminal write after start timeout $scenario', async ({ startCommitsFirst }) => {
   const workspace = new ObjectId();
   const project = (await db.collection('projects').insertOne({ workspaceId: workspace })).insertedId;
+  const calls = db.collection<AskAiCall>('askAiCalls');
   let release!: () => void;
+  let startWritten!: () => void;
+  let terminalWritten!: (matchedCount: number) => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
+  const start = new Promise<void>((resolve) => { startWritten = resolve; });
+  const terminal = new Promise<number>((resolve) => { terminalWritten = resolve; });
   const fakeDb = {
     collection: (name: string) => name === 'askAiCalls'
       ? { updateOne: async (...args: Parameters<ReturnType<Db['collection']>['updateOne']>) => {
-        await gate;
-        return db.collection('askAiCalls').updateOne(...args);
+        if (args[2]?.upsert && !startCommitsFirst) {
+          await gate;
+        }
+        const result = await db.collection('askAiCalls').updateOne(...args);
+
+        if (args[2]?.upsert) {
+          startWritten();
+          await gate;
+        } else {
+          terminalWritten(result.matchedCount);
+        }
+
+        return result;
       } }
       : db.collection(name),
   } as unknown as Db;
@@ -316,19 +335,36 @@ test('late unacknowledged start remains pending', async () => {
   databases.hawk = fakeDb;
   const usage = new AskAiUsage({ userId: new ObjectId(), projectId: project, eventId: new ObjectId(), originalEventId: new ObjectId() });
 
-  usage.observer.onUsage({ inputTokens: 10 });
-  usage.finish('success');
-  expect(await usage.ready).toBeNull();
-  expect(lastReport()).toBe('Ask AI usage start timed out');
-  databases.hawk = db;
-  release();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  const saved = await db.collection<AskAiCall>('askAiCalls').findOne({});
+  try {
+    if (startCommitsFirst) {
+      await start;
+    }
+    usage.observer.onUsage({ inputTokens: 10 });
+    usage.finish('success');
+    const id = await usage.ready;
 
-  expect(saved?.outcome).toBeNull();
-  expect(saved?.inputTokens).toBeNull();
-  expect(saved?.outputTokens).toBeNull();
-  expect(await db.collection('askAiCalls').countDocuments()).toBe(1);
+    expect(id).not.toBeNull();
+    expect(await terminal).toBe(startCommitsFirst ? 1 : 0);
+
+    if (!startCommitsFirst) {
+      expect(await calls.countDocuments()).toBe(0);
+    }
+    release();
+    await start;
+
+    expect(await calls.findOne({ _id: id! })).toMatchObject({
+      outcome: startCommitsFirst ? 'success' : null,
+      inputTokens: startCommitsFirst ? 10 : null,
+      outputTokens: null,
+    });
+    expect(await calls.countDocuments()).toBe(1);
+    expect((HawkCatcher.send as jest.Mock).mock.calls.map(([error]) => error.message)).toEqual(startCommitsFirst
+      ? ['Ask AI usage start timed out']
+      : ['Ask AI usage start timed out', 'Ask AI usage terminal update found no start']);
+  } finally {
+    release();
+    databases.hawk = db;
+  }
 });
 
 test('usage without a database does not start', async () => {

@@ -512,10 +512,12 @@ test.each(['start', 'terminal'])('usage %s failure preserves GraphQL and SSE res
 
   expect(records).toHaveLength(failure === 'start' ? 0 : 2);
   expect(records.every((record) => record.outcome === null)).toBe(true);
-  expect((HawkCatcher.send as jest.Mock).mock.calls.map(([error]) => error.message)).toEqual([
-    `Ask AI usage ${failure} failed`,
-    `Ask AI usage ${failure} failed`,
-  ]);
+  const message = `Ask AI usage ${failure} failed`;
+  const expected = failure === 'start'
+    ? [message, message, 'Ask AI usage terminal update found no start', 'Ask AI usage terminal update found no start']
+    : [message, message];
+
+  expect((HawkCatcher.send as jest.Mock).mock.calls.map(([error]) => error.message).sort()).toEqual(expected.sort());
   databases.hawk = db;
 });
 
