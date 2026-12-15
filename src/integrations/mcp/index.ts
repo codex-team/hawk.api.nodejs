@@ -11,5 +11,15 @@ import { createMCPHandler } from './mcp';
 export function appendMCPRoutes(app: express.Application, factories: ContextFactories): void {
   const handler = createMCPHandler(factories);
 
-  app.use('/integration/mcp', (req, res) => handler(req, res, req.body));
+  const allowedOrigin = new URL(process.env.GARAGE_URL!).origin;
+  app.use('/integration/mcp', (req, res) => {
+    const origin = req.headers.origin;
+
+    if (origin !== undefined && origin !== allowedOrigin) {
+      res.status(403).send('Forbidden');
+      return;
+    }
+
+    return handler(req, res, req.body);
+  });
 }
