@@ -204,6 +204,23 @@ describe('AskAiService', () => {
   });
 
   describe('streamSuggestion', () => {
+    it('passes follow-up turns after the protected event prompt', async () => {
+      (vercelAIApi.stream as jest.Mock).mockReturnValue((async function * () {
+        yield { type: 'text-delta', delta: 'Clarification' };
+      })());
+      const messages = [
+        { role: 'assistant' as const, content: 'Initial answer' },
+        { role: 'user' as const, content: 'Why?' },
+      ];
+
+      await askAiService.streamSuggestion(eventsFactoryWithPayload(), testEventId, testOriginalEventId, new AbortController().signal, messages);
+      const args = (vercelAIApi.stream as jest.Mock).mock.calls[0][0] as { prompt: string;
+        messages: typeof messages; };
+
+      expect(eventFromPrompt(args.prompt).payload).toEqual(testPayloadWithoutUser);
+      expect(args.messages).toEqual(messages);
+    });
+
     it('should spotlight the event with metadata and breadcrumbs, and strip user', async () => {
       const streamResult = (async function * () {
         yield { type: 'text-delta', delta: 'Answer' };
