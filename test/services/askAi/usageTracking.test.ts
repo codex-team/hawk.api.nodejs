@@ -12,6 +12,11 @@ import * as holdback from '../../../src/services/askAi/security/holdback';
 import { requestContext } from '../../../src/utils/requestContext';
 import productionSchema from '../../../src/schema';
 
+/**
+ * The askAi tracking chain imports src/mongo, which loads the metrics module
+ * with its default collectors and slow-operation alerts; stubbed to keep
+ * this test isolated.
+ */
 jest.mock('../../../src/metrics', () => ({
   setupMongoMetrics: jest.fn(),
   withMongoMetrics: (options: unknown) => options,
@@ -160,7 +165,7 @@ test('GraphQL does not invoke suggestion for an unresolved parent event', async 
   expect(generateText).not.toHaveBeenCalled();
 });
 
-test('production GraphQL refuses unauthorized project access before accounting', async () => {
+test('production GraphQL refuses unauthorized project access before usage is recorded', async () => {
   allowed = false;
   const result = await asUser(() => graphql({
     schema: productionSchema,
@@ -241,7 +246,7 @@ test('missing project attribution preserves the answer without another authoriza
   expect(await facts()).toHaveLength(0);
 });
 
-test('without an authenticated actor a service call leaves no accounting fact', async () => {
+test('without an authenticated actor a service call leaves no usage record', async () => {
   (generateText as jest.Mock).mockResolvedValue({ text: 'answer', totalUsage: { inputTokens: 100 } });
   expect(await resolver({ projectId, _id: eventId, originalEventId }, {}, { user: {} })).toBe('answer');
   expect(await facts()).toHaveLength(0);

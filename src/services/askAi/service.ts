@@ -1,11 +1,11 @@
 import HawkCatcher from '@hawk.so/nodejs';
 import { vercelAIApi } from '../../integrations/vercel-ai/';
 import { buildEventPrompt, spotlightInstruction } from './security/spotlighting';
-import { echoesNonce, SUGGESTION_FALLBACK_MESSAGE } from './security/nonceEcho';
+import { echoesNonce, SuggestionRejectedError, SUGGESTION_FALLBACK_MESSAGE } from './security/nonceEcho';
 import { createStreamGuard, guardSuggestionStream } from './security/holdback';
 import { ctoInstruction } from './instructions/cto';
 import { EventsFactoryInterface } from '../types';
-import { observeSuggestionRejection, TrackAskAiUsage } from './tracking';
+import { TrackAskAiUsageStream, TrackAskAiUsageText } from './tracking';
 import type { Event } from '../types';
 import type { AiStream } from '@hawk.so/types';
 
@@ -62,7 +62,7 @@ export class AskAiService {
    * @param originalEventId - original event id
    * @returns {Promise<string>} - suggestion
    */
-  @TrackAskAiUsage('text')
+  @TrackAskAiUsageText
   public async generateSuggestion(
     eventsFactory: EventsFactoryInterface,
     eventId: string,
@@ -78,10 +78,9 @@ export class AskAiService {
     });
 
     if (echoesNonce(text, nonce)) {
-      observeSuggestionRejection();
       reportRejectedSuggestion(eventId, originalEventId);
 
-      return SUGGESTION_FALLBACK_MESSAGE;
+      throw new SuggestionRejectedError();
     }
 
     return text;
@@ -96,7 +95,7 @@ export class AskAiService {
    * @param signal - aborted when the answer is no longer wanted
    * @returns {Promise<AiStream>} - suggestion, as the model writes it
    */
-  @TrackAskAiUsage('stream')
+  @TrackAskAiUsageStream
   public async streamSuggestion(
     eventsFactory: EventsFactoryInterface,
     eventId: string,
@@ -120,7 +119,6 @@ export class AskAiService {
       stream,
       createStreamGuard(nonce),
       () => {
-        observeSuggestionRejection();
         abort.abort();
         reportRejectedSuggestion(eventId, originalEventId);
       }

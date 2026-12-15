@@ -210,6 +210,14 @@ export class AskAiUsage {
   private usage: AiCallUsage = {};
 
   /**
+   * Start write of this invocation, when one was attempted.
+   *
+   * It may settle after the recording deadline; a terminal write that found
+   * no start waits for it before retrying once.
+   */
+  private startWrite?: Promise<void>;
+
+  /**
    * Start recording one suggestion call.
    *
    * Malformed IDs, a missing actor or an unavailable database leave the
@@ -293,7 +301,10 @@ export class AskAiUsage {
       outputTokens: null,
     };
 
-    await bounded('start', writeAskAiStart(db, call), deadline - Date.now());
+    const startWrite = writeAskAiStart(db, call);
+
+    this.startWrite = startWrite;
+    await bounded('start', startWrite, deadline - Date.now());
 
     return id;
   }
@@ -325,13 +336,23 @@ export class AskAiUsage {
   /**
    * Write terminal facts once the start attempt has settled.
    *
+   * A start write can commit after its deadline, leaving the first terminal
+   * update unmatched; the update is then retried once after the write settles.
+   *
    * @param outcome - Latched terminal outcome.
    * @param usage - Final provider measurements, when available.
    */
   private persist(outcome: AskAiOutcome, usage: AiCallUsage): void {
+    const db = this.db;
+
     this.ready.then(async (id) => {
-      if (id && this.db) {
-        const matched = await bounded('terminal', writeAskAiTerminal(this.db, id, outcome, usage), 250);
+      if (id && db) {
+        let matched = await bounded('terminal', writeAskAiTerminal(db, id, outcome, usage), 250);
+
+        if (matched === false && this.startWrite !== undefined) {
+          await this.startWrite.catch(() => undefined);
+          matched = await bounded('terminal', writeAskAiTerminal(db, id, outcome, usage), 250);
+        }
 
         if (matched === false) {
           report('Ask AI usage terminal update found no start');

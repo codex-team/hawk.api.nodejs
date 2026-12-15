@@ -14,7 +14,7 @@ export interface CompletionParams {
   system: string;
 
   /**
-   * User-facing prompt describing the model should complete
+   * User-facing prompt describing what the model should complete
    */
   prompt: string;
 }

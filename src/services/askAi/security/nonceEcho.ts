@@ -4,6 +4,21 @@
 export const SUGGESTION_FALLBACK_MESSAGE = 'Could not generate an answer.';
 
 /**
+ * Error a suggestion throws when the nonce guard rejects its output.
+ *
+ * Thrown instead of returning the fallback: the rejection is an explicit
+ * signal, and the caller decides what to answer and what to record.
+ */
+export class SuggestionRejectedError extends Error {
+  /**
+   * Construct the rejection error.
+   */
+  constructor() {
+    super('AI suggestion rejected: model output echoed the data-block nonce');
+  }
+}
+
+/**
  * True if the output reproduces the per-request nonce, which only the markers
  * wrapping the untrusted data contain.
  *
@@ -14,7 +29,7 @@ export const SUGGESTION_FALLBACK_MESSAGE = 'Could not generate an answer.';
  * Stays import-free so the streaming path can reuse it inside a holdback
  * transform.
  *
- * @see {@link https://arxiv.org/abs/2507.05630} on why model-based detectors
+ * @see https://arxiv.org/abs/2507.05630 on why model-based detectors
  * are unreliable and bypassable
  * @param output - text produced by the model
  * @param nonce - per-request marker nonce, matched case-insensitively so that

@@ -301,7 +301,7 @@ test('project and tier lookups share the attribution deadline', async () => {
 
 test.each([
   { scenario: 'updates an existing start without waiting for acknowledgement', startCommitsFirst: true },
-  { scenario: 'reports a missing start without creating one', startCommitsFirst: false },
+  { scenario: 'retries the terminal write once a late start commits', startCommitsFirst: false },
 ])('terminal write after start timeout $scenario', async ({ startCommitsFirst }) => {
   const workspace = new ObjectId();
   const project = (await db.collection('projects').insertOne({ workspaceId: workspace })).insertedId;
@@ -352,15 +352,24 @@ test.each([
     release();
     await start;
 
+    if (!startCommitsFirst && id) {
+      for (let n = 0; n < 100; n++) {
+        const saved = await calls.findOne({ _id: id });
+
+        if (saved?.outcome === 'success') {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    }
+
     expect(await calls.findOne({ _id: id! })).toMatchObject({
-      outcome: startCommitsFirst ? 'success' : null,
-      inputTokens: startCommitsFirst ? 10 : null,
+      outcome: 'success',
+      inputTokens: 10,
       outputTokens: null,
     });
     expect(await calls.countDocuments()).toBe(1);
-    expect((HawkCatcher.send as jest.Mock).mock.calls.map(([error]) => error.message)).toEqual(startCommitsFirst
-      ? ['Ask AI usage start timed out']
-      : ['Ask AI usage start timed out', 'Ask AI usage terminal update found no start']);
+    expect((HawkCatcher.send as jest.Mock).mock.calls.map(([error]) => error.message)).toEqual(['Ask AI usage start timed out']);
   } finally {
     release();
     databases.hawk = db;

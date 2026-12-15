@@ -3,8 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 /**
  * Shared request context.
  *
- * Entered once after authentication, readable anywhere in the same async flow:
- * resolvers, route handlers and the code they call.
+ * Entered by the Express middleware after authentication, readable anywhere
+ * in the same async flow: resolvers, route handlers and the code they call.
+ *
+ * Covers HTTP requests, including GraphQL operations over HTTP. GraphQL
+ * subscriptions over WebSocket bypass the middleware, so the context is
+ * absent there.
  */
 export interface RequestContext {
   /**

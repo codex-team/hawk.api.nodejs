@@ -9,6 +9,11 @@ import { createAiStreamRouter } from '../../../src/services/askAi/routes';
 import { ForbiddenError } from 'apollo-server-express';
 import type { AiStreamPart } from '@hawk.so/types';
 
+/**
+ * The askAi route chain imports src/mongo, which loads the metrics module
+ * with its default collectors and slow-operation alerts; stubbed to keep
+ * this route test isolated.
+ */
 jest.mock('../../../src/metrics', () => ({
   setupMongoMetrics: jest.fn(),
   withMongoMetrics: (options: unknown) => options,
@@ -74,7 +79,7 @@ describe('AI stream routes - GET /integration/ai/stream', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetEventsFactory.mockReturnValue({});
-    mockCheckUserInWorkspaceByProjectId.mockResolvedValue('507f1f77bcf86cd799439033');
+    mockCheckUserInWorkspaceByProjectId.mockResolvedValue(undefined);
   });
 
   it('should return 401 when the user is not authenticated', async () => {

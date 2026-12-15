@@ -1,4 +1,5 @@
 import { EventAddons, EventData } from '@hawk.so/types';
+import type { ObjectId } from 'mongodb';
 
 /**
  * Event type which is returned by events factory
@@ -14,8 +15,9 @@ export type Event = {
 export interface EventsFactoryInterface {
   /**
    * Project the factory is scoped to: the identity of the events it resolves.
+   * Carried as given by the caller: an ObjectId or its hexadecimal string.
    */
-  projectId: string;
+  projectId: string | ObjectId;
 
   /**
    * Get event repetition
