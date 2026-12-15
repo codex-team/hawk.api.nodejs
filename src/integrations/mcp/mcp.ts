@@ -44,9 +44,7 @@ function createMCPServer(factories: ContextFactories) {
  * @returns MCP RequestHandler
  */
 export function createMCPHandler(factories: ContextFactories): NodeMcpRequestHandler {
-  const server = createMCPServer(factories);
-
-  const handler = createMcpHandler(() => server);
+  const handler = createMcpHandler(() => createMCPServer(factories));
 
   return toNodeHandler(handler);
 };
