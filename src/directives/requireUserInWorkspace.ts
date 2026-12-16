@@ -65,6 +65,7 @@ export async function checkUserInWorkspaceByProjectId(context: ResolverContextBa
 
 /**
  * Authorize the caller against every collected locator
+ * @todo unify all Mutations to pass projectId in the same format (instead of "id" etc)
  *
  * @param context - request context
  * @param locators - workspace/project locators from args
