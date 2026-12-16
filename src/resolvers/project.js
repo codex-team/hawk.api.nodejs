@@ -347,11 +347,11 @@ module.exports = {
 
         project = await factories.projectsFactory.findById(project._id);
       } catch (err) {
-        publish(Exchanges.Events, 'project.default_notifications_failed', JSON.stringify({
+        publish(Exchanges.Events, 'project.failed_to_create_default_notifications_rule', JSON.stringify({
           projectId: project._id.toString(),
           workspaceId,
           name,
-        }));
+        }), { persistent: true });
       }
 
       /**
@@ -453,7 +453,7 @@ module.exports = {
         name,
         workspaceId,
         workspaceName: workspace.name,
-      }));
+      }), { persistent: true });
 
       return project;
     },

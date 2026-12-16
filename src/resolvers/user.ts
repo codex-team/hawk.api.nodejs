@@ -71,7 +71,7 @@ export default {
           userId: user._id.toString(),
           email,
           source,
-        }));
+        }), { persistent: true });
 
         return isE2E ? password : true;
       } catch (e) {

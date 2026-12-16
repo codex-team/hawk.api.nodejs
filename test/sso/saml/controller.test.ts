@@ -541,7 +541,7 @@ describe('SamlController', () => {
       expect(workspace.addMember).toHaveBeenCalledWith(newUser._id.toString());
       expect(newUser.addWorkspace).toHaveBeenCalledWith(testWorkspaceId);
       expect(publish).toHaveBeenCalledTimes(1);
-      expect(publish).toHaveBeenCalledWith('events', 'workspace.member_joined', expect.any(String));
+      expect(publish).toHaveBeenCalledWith('events', 'workspace.member_joined', expect.any(String), { persistent: true });
 
       expect(mockRes.redirect).toHaveBeenCalled();
     });
@@ -621,7 +621,7 @@ describe('SamlController', () => {
       expect(workspace.confirmMembership).toHaveBeenCalledWith(user);
       expect(user.confirmMembership).toHaveBeenCalledWith(testWorkspaceId);
       expect(publish).toHaveBeenCalledTimes(1);
-      expect(publish).toHaveBeenCalledWith('events', 'workspace.member_joined', expect.any(String));
+      expect(publish).toHaveBeenCalledWith('events', 'workspace.member_joined', expect.any(String), { persistent: true });
     });
 
     it('should use default returnUrl when RelayState is not found', async () => {

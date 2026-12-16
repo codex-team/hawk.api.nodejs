@@ -568,7 +568,7 @@ export default class SamlController {
           workspaceName: workspace.name,
           userId: user._id.toString(),
           member: user.email || user.name,
-        }));
+        }), { persistent: true });
       }
 
       this.log(

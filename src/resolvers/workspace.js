@@ -105,7 +105,7 @@ module.exports = {
         publish(Exchanges.Events, 'workspace.created', JSON.stringify({
           workspaceId: workspace._id.toString(),
           name,
-        }));
+        }), { persistent: true });
 
         return workspace;
       } catch (err) {
@@ -203,7 +203,7 @@ module.exports = {
         workspaceName: workspace.name,
         userId: user.id,
         member: currentUser.email || currentUser.name,
-      }));
+      }), { persistent: true });
 
       return {
         recordId: workspace._id.toString(),
@@ -245,7 +245,7 @@ module.exports = {
           workspaceName: workspace.name,
           userId: user.id,
           member: currentUser.email || currentUser.name,
-        }));
+        }), { persistent: true });
       }
 
       return {
@@ -328,7 +328,7 @@ module.exports = {
           changedBy: user.id,
           oldRole: state ? 'member' : 'admin',
           newRole: state ? 'admin' : 'member',
-        }));
+        }), { persistent: true });
       }
 
       return true;
@@ -361,7 +361,7 @@ module.exports = {
             userId,
             member: userModel.email || userModel.name,
             removedBy: user.id,
-          }));
+          }), { persistent: true });
         }
       } else {
         await workspace.removeMemberByEmail(userEmail);
@@ -407,7 +407,7 @@ module.exports = {
           workspaceName: workspaceModel.name,
           userId: user.id,
           member: userModel.email || userModel.name,
-        }));
+        }), { persistent: true });
       }
 
       return true;
@@ -529,7 +529,7 @@ module.exports = {
           name: defaultPlan.name,
           monthlyCharge: defaultPlan.monthlyCharge,
         },
-      }));
+      }), { persistent: true });
 
       /**
        * Unblock workspace in limiter
