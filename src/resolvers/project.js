@@ -1,5 +1,6 @@
 import { ReceiveTypes } from '@hawk.so/types';
-import * as telegram from '../utils/telegram';
+import HawkCatcher from '@hawk.so/nodejs';
+import { Exchanges, publish } from '../rabbitmq';
 const mongo = require('../mongo');
 const { ObjectId } = require('mongodb');
 const { ApolloError, UserInputError } = require('apollo-server-express');
@@ -346,8 +347,8 @@ module.exports = {
         }, true);
 
         project = await factories.projectsFactory.findById(project._id);
-      } catch (err) {
-        telegram.sendMessage(`❌ Failed to enable default notifications for project ${name}`);
+      } catch (error) {
+        HawkCatcher.send(error);
       }
 
       /**
@@ -444,7 +445,12 @@ module.exports = {
         sparse: true,
       });
 
-      telegram.sendMessage(`🤯 Project ${name} was created in ${workspace.name}`);
+      publish(Exchanges.Events, 'project.created', JSON.stringify({
+        projectId: project._id.toString(),
+        name,
+        workspaceId,
+        workspaceName: workspace.name,
+      }), { persistent: true });
 
       return project;
     },
