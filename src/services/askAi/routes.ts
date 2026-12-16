@@ -8,11 +8,12 @@ import { ForbiddenError } from 'apollo-server-express';
 import type { AiStreamPart } from '@hawk.so/types';
 
 const MAX_MESSAGES = 12;
-const MAX_MESSAGE_LENGTH = 8000;
+const MAX_QUESTION_LENGTH = 8000;
 const MAX_HISTORY_LENGTH = 32000;
 
 /**
  * Only alternating assistant/user turns ending in a question are accepted.
+ * The oldest turns are dropped to fit the history limit.
  * @param value - untrusted request body field
  * @returns validated conversation or null
  */
@@ -21,7 +22,6 @@ function parseConversation(value: unknown): AiConversationMessage[] | null {
     return null;
   }
 
-  let total = 0;
   const messages: AiConversationMessage[] = [];
 
   for (const [index, item] of value.entries()) {
@@ -29,13 +29,7 @@ function parseConversation(value: unknown): AiConversationMessage[] | null {
     const message = item as Record<string, unknown> | null;
 
     if (!message || typeof message !== 'object' || message.role !== role ||
-      typeof message.content !== 'string' || !message.content.trim() || message.content.length > MAX_MESSAGE_LENGTH) {
-      return null;
-    }
-
-    total += message.content.length;
-
-    if (total > MAX_HISTORY_LENGTH) {
+      typeof message.content !== 'string' || !message.content.trim()) {
       return null;
     }
 
@@ -45,7 +39,18 @@ function parseConversation(value: unknown): AiConversationMessage[] | null {
     });
   }
 
-  return messages;
+  if (messages[messages.length - 1].content.length > MAX_QUESTION_LENGTH) {
+    return null;
+  }
+
+  let total = messages.reduce((sum, message) => sum + message.content.length, 0);
+
+  while (total > MAX_HISTORY_LENGTH && messages.length > 2) {
+    total -= messages[0].content.length + messages[1].content.length;
+    messages.splice(0, 2);
+  }
+
+  return total > MAX_HISTORY_LENGTH ? null : messages;
 }
 
 /**

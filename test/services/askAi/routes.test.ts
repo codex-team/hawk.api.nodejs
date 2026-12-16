@@ -326,4 +326,17 @@ describe('AI stream routes - POST follow-up', () => {
 
     expect(mockStreamSuggestion).not.toHaveBeenCalled();
   });
+
+  it('drops the oldest turns when the history is too long', async () => {
+    const latest = [
+      { role: 'assistant', content: 'b'.repeat(20000) },
+      { role: 'user', content: 'Why?' },
+    ];
+    const messages = [{ role: 'assistant', content: 'a'.repeat(20000) }, { role: 'user', content: 'How?' }, ...latest];
+
+    const response = await makeExpressRequest(setupApp(), 'POST', '/integration/ai/stream', undefined, undefined, { ...body, messages });
+
+    expect(response.status).toBe(200);
+    expect(mockStreamSuggestion).toHaveBeenCalledWith(expect.anything(), eventId, originalEventId, expect.any(AbortSignal), latest);
+  });
 });
