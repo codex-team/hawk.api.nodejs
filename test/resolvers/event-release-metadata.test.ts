@@ -24,8 +24,16 @@ const schema = makeExecutableSchema({
     scalar EncodedJSON
     directive @renameFrom(name: String!) on FIELD_DEFINITION
     directive @default(value: String!) on FIELD_DEFINITION
-    directive @requireUserInWorkspace on FIELD_DEFINITION
-    directive @requireAdmin on FIELD_DEFINITION
+    directive @requireUserInWorkspace(
+      workspaceArg: String
+      projectArg: String
+      workspaceIdListArg: String
+    ) on FIELD_DEFINITION
+    directive @requireAdmin(
+      workspaceArg: String
+      projectArg: String
+      workspaceIdListArg: String
+    ) on FIELD_DEFINITION
   `],
   resolvers: {
     Event: {

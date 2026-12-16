@@ -418,7 +418,7 @@ extend type Query {
   """
   Returns project info
   """
-  project("Project id" projectId: ID!): Project @requireUserInWorkspace
+  project("Project id" projectId: ID!): Project @requireUserInWorkspace(projectArg: "projectId")
 }
 
 extend type Mutation {
@@ -439,7 +439,7 @@ extend type Mutation {
     Project image
     """
     image: Upload @uploadImage
-  ): Project! @requireAdmin
+  ): Project! @requireAdmin(workspaceArg: "workspaceId")
 
   """
   Update project settings
@@ -469,7 +469,7 @@ extend type Mutation {
     Rate limits configuration
     """
     rateLimitSettings: RateLimitSettingsInput
-  ): Project! @requireAdmin
+  ): Project! @requireAdmin(projectArg: "id")
 
   """
   Update project rate limits settings
@@ -484,7 +484,7 @@ extend type Mutation {
     Rate limits configuration. Pass null to remove rate limits.
     """
     rateLimitSettings: RateLimitSettingsInput
-  ): Project! @requireAdmin
+  ): Project! @requireAdmin(projectArg: "id")
 
   """
   Generates new project integration token by id
@@ -494,7 +494,7 @@ extend type Mutation {
     What project to regenerate integration token
     """
     id: ID!
-  ): UpdateProjectResponse! @requireAdmin
+  ): UpdateProjectResponse! @requireAdmin(projectArg: "id")
 
   """
   Remove project
@@ -502,7 +502,7 @@ extend type Mutation {
   removeProject(
     "What project to remove"
     projectId: ID!
-  ): Boolean! @requireAdmin
+  ): Boolean! @requireAdmin(projectArg: "projectId")
 
   """
   Updates user's visit time on project
@@ -512,7 +512,7 @@ extend type Mutation {
     project ID
     """
     projectId: ID!
-  ): DateTime! @requireUserInWorkspace
+  ): DateTime! @requireUserInWorkspace(projectArg: "projectId")
 }
 
 input EventsFilter {
