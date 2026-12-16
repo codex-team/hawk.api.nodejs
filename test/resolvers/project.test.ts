@@ -16,8 +16,9 @@ jest.mock('../../src/mongo', () => ({
   },
 }));
 
-jest.mock('../../src/utils/telegram', () => ({
-  sendMessage: jest.fn(),
+jest.mock('../../src/rabbitmq', () => ({
+  ...jest.requireActual('../../src/rabbitmq'),
+  publish: jest.fn().mockResolvedValue(undefined),
 }));
 
 // @ts-expect-error - CommonJS module, TypeScript can't infer types properly

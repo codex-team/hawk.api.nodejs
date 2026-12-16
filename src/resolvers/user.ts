@@ -9,7 +9,7 @@ import { TaskPriorities, emailNotification } from '../utils/emailNotifications';
 import isE2E from '../utils/isE2E';
 import { dateFromObjectId } from '../utils/dates';
 import { UserDBScheme } from '@hawk.so/types';
-import * as telegram from '../utils/telegram';
+import { Exchanges, publish } from '../rabbitmq';
 import { MongoError } from 'mongodb';
 import { validateUtmParams } from '../utils/utm/utm';
 
@@ -67,7 +67,11 @@ export default {
 
         const source = user.utm?.source;
 
-        telegram.sendMessage(`🚶 User "${email}" signed up` + (source ? `, from ${source}` : ''));
+        publish(Exchanges.Events, 'user.signed_up', JSON.stringify({
+          userId: user._id.toString(),
+          email,
+          source,
+        }));
 
         return isE2E ? password : true;
       } catch (e) {

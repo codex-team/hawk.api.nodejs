@@ -10,11 +10,16 @@ import { MemorySamlStateStore } from '../../../src/sso/saml/store/memory.store';
 import * as mongo from '../../../src/mongo';
 import WorkspaceModel from '../../../src/models/workspace';
 import UserModel from '../../../src/models/user';
+import { publish } from '../../../src/rabbitmq';
 
 /**
  * Mock dependencies
  */
 jest.mock('../../../src/sso/saml/service');
+jest.mock('../../../src/rabbitmq', () => ({
+  ...jest.requireActual('../../../src/rabbitmq'),
+  publish: jest.fn().mockResolvedValue(undefined),
+}));
 
 beforeAll(async () => {
   /**
@@ -41,6 +46,8 @@ beforeAll(async () => {
     );
   }
 });
+
+afterAll(() => mongo.closeConnections());
 
 describe('SamlController', () => {
   let controller: SamlController;
@@ -94,7 +101,7 @@ describe('SamlController', () => {
       ...workspaceData,
       getMemberInfo: jest.fn(),
       addMember: jest.fn(),
-      confirmMembership: jest.fn(),
+      confirmMembership: jest.fn().mockResolvedValue(true),
     } as any;
   }
 
@@ -533,6 +540,8 @@ describe('SamlController', () => {
        */
       expect(workspace.addMember).toHaveBeenCalledWith(newUser._id.toString());
       expect(newUser.addWorkspace).toHaveBeenCalledWith(testWorkspaceId);
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledWith('events', 'workspace.member_joined', expect.any(String));
 
       expect(mockRes.redirect).toHaveBeenCalled();
     });
@@ -611,6 +620,8 @@ describe('SamlController', () => {
        */
       expect(workspace.confirmMembership).toHaveBeenCalledWith(user);
       expect(user.confirmMembership).toHaveBeenCalledWith(testWorkspaceId);
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledWith('events', 'workspace.member_joined', expect.any(String));
     });
 
     it('should use default returnUrl when RelayState is not found', async () => {

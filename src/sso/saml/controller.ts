@@ -1,4 +1,5 @@
 import express from 'express';
+import { Exchanges, publish } from '../../rabbitmq';
 import { v4 as uuid } from 'uuid';
 import { ObjectId } from 'mongodb';
 import SamlService from './service';
@@ -524,6 +525,8 @@ export default class SamlController {
        */
       const member = await workspace.getMemberInfo(user._id.toString());
 
+      let joined = false;
+
       if (!member) {
         /**
          * Add user to workspace (JIT provisioning)
@@ -537,6 +540,7 @@ export default class SamlController {
         );
         await workspace.addMember(user._id.toString());
         await user.addWorkspace(workspaceId);
+        joined = true;
       } else if (WorkspaceModel.isPendingMember(member)) {
         /**
          * Confirm pending membership
@@ -548,7 +552,7 @@ export default class SamlController {
           '| Workspace:',
           sgr(workspaceId, Effect.ForegroundCyan)
         );
-        await workspace.confirmMembership(user);
+        joined = await workspace.confirmMembership(user);
         await user.confirmMembership(workspaceId);
       } else {
         this.log(
@@ -556,6 +560,15 @@ export default class SamlController {
           '[Provisioning] User already member of workspace:',
           sgr(samlData.email, Effect.ForegroundMagenta)
         );
+      }
+
+      if (joined) {
+        publish(Exchanges.Events, 'workspace.member_joined', JSON.stringify({
+          workspaceId,
+          workspaceName: workspace.name,
+          userId: user._id.toString(),
+          member: user.email || user.name,
+        }));
       }
 
       this.log(
