@@ -282,7 +282,7 @@ extend type Query {
   """
   Get workspace billing history
   """
-  businessOperations("Workspaces IDs" ids: [ID!] = []): [BusinessOperation!]! @requireAdmin
+  businessOperations("Workspaces IDs" ids: [ID!] = []): [BusinessOperation!]! @requireAdmin(workspaceIdListArgs: ["ids"])
 
   """
   Prepare payment data before charge (GraphQL version of composePayment)

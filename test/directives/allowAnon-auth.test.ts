@@ -49,37 +49,54 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
 
         type Query {
           plans: [Plan!]! @allowAnon
-          project(projectId: ID!): Project @requireUserInWorkspace
+          project(projectId: ID!): Project @requireUserInWorkspace(projectArgs: ["projectId"])
         }
 
         type Mutation {
           resetPassword(email: String!): Boolean! @allowAnon
           login(email: String!, password: String!): Tokens! @allowAnon
-          updateProject(id: ID!, name: String!): Project! @requireAdmin
+          updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArgs: ["id"])
           createWorkspace(name: String!): Project!
         }
       `,
     ],
     resolvers: {
       Query: {
-        plans: () => [ { id: 'plan-1', name: 'Free' } ],
-        project: (_root, args) => ({
+        plans: (): Array<{ id: string; name: string }> => [
+          {
+            id: 'plan-1',
+            name: 'Free',
+          },
+        ],
+        project: (_root: unknown, args: { projectId: string }): {
+          id: string;
+          name: string;
+          token: string;
+        } => ({
           id: args.projectId,
           name: 'Secret Project',
           token: 'secret-token',
         }),
       },
       Mutation: {
-        resetPassword: () => true,
-        login: () => {
+        resetPassword: (): boolean => true,
+        login: (): never => {
           throw new Error('login failed');
         },
-        updateProject: (_root, args) => ({
+        updateProject: (_root: unknown, args: { id: string; name: string }): {
+          id: string;
+          name: string;
+          token: string;
+        } => ({
           id: args.id,
           name: args.name,
           token: 'secret-token',
         }),
-        createWorkspace: (_root, args) => ({
+        createWorkspace: (_root: unknown, args: { name: string }): {
+          id: string;
+          name: string;
+          token: string;
+        } => ({
           id: 'ws-new',
           name: args.name,
           token: 'n/a',
@@ -112,13 +129,15 @@ function anonContext(): ResolverContextBase {
       projectsFactory: {
         findById: jest.fn().mockResolvedValue({
           workspaceId: {
-            toString: () => workspaceId,
+            toString: (): string => workspaceId,
           },
         }),
       },
       workspacesFactory: {
         findById: jest.fn().mockResolvedValue({
-          getMemberInfo: jest.fn().mockResolvedValue({ isAdmin: true }),
+          getMemberInfo: jest.fn().mockResolvedValue({
+            isAdmin: true,
+          }),
         }),
       },
     } as unknown as ResolverContextBase['factories'],
@@ -162,7 +181,11 @@ describe('anonymous access scoping', () => {
       contextValue: anonContext(),
     });
 
-    expect(result.data?.plans).toEqual([ { id: 'plan-1' } ]);
+    expect(result.data?.plans).toEqual([
+      {
+        id: 'plan-1',
+      },
+    ]);
     expect(result.data?.project).toBeNull();
     expect(result.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
   });
@@ -177,7 +200,11 @@ describe('anonymous access scoping', () => {
       contextValue: anonContext(),
     });
 
-    expect(result.data?.plans).toEqual([ { id: 'plan-1' } ]);
+    expect(result.data?.plans).toEqual([
+      {
+        id: 'plan-1',
+      },
+    ]);
     expect(result.data?.project).toBeNull();
     expect(result.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
   });
@@ -224,7 +251,12 @@ describe('anonymous access scoping', () => {
     });
 
     expect(result.errors).toBeUndefined();
-    expect(result.data?.plans).toEqual([ { id: 'plan-1', name: 'Free' } ]);
+    expect(result.data?.plans).toEqual([
+      {
+        id: 'plan-1',
+        name: 'Free',
+      },
+    ]);
   });
 
   it('allows authenticated project access for workspace members', async () => {
@@ -239,7 +271,11 @@ describe('anonymous access scoping', () => {
 
     expect(result.errors).toBeUndefined();
     expect(result.data).toEqual({
-      plans: [ { id: 'plan-1' } ],
+      plans: [
+        {
+          id: 'plan-1',
+        },
+      ],
       project: {
         id: projectId,
         name: 'Secret Project',
@@ -262,5 +298,33 @@ describe('anonymous access scoping', () => {
       id: projectId,
       name: 'Renamed',
     });
+  });
+
+  it('throws at schema build time when @allowAnon is on a nested field', () => {
+    const nestedSchema = makeExecutableSchema({
+      typeDefs: [
+        allowAnonDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Plan {
+            id: ID! @allowAnon
+            name: String!
+          }
+
+          type Query {
+            plans: [Plan!]!
+          }
+        `,
+      ],
+      resolvers: {
+        Query: {
+          plans: (): Array<{ id: string; name: string }> => [],
+        },
+      },
+    });
+
+    expect(() => allowAnonDirectiveTransformer(nestedSchema)).toThrow(
+      /@allowAnon can only be applied to root operation fields, got Plan\.id/
+    );
   });
 });

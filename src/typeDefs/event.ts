@@ -537,21 +537,21 @@ type EventsMutations {
   """
   updateAssignee(
     input: UpdateAssigneeInput!
-  ): UpdateAssigneeResponse!  @requireUserInWorkspace
+  ): UpdateAssigneeResponse!  @requireUserInWorkspace(projectArgs: ["input.projectId"])
 
   """
   Remove an assignee from the selected event
   """
   removeAssignee(
     input: RemoveAssigneeInput!
-  ): RemoveAssigneeResponse!  @requireUserInWorkspace
+  ): RemoveAssigneeResponse!  @requireUserInWorkspace(projectArgs: ["input.projectId"])
 
   """
   Bulk set/clear assignee on many original events
   """
   bulkUpdateAssignee(
     input: BulkUpdateAssigneeInput!
-  ): BulkUpdateAssigneeResponse! @requireUserInWorkspace
+  ): BulkUpdateAssigneeResponse! @requireUserInWorkspace(projectArgs: ["input.projectId"])
 }
 
 extend type Mutation {
@@ -583,7 +583,7 @@ extend type Mutation {
     Original event ids
     """
     eventIds: [ID!]!
-  ): BulkVisitEventsResponse! @requireUserInWorkspace
+  ): BulkVisitEventsResponse! @requireUserInWorkspace(projectArgs: ["projectId"])
 
   """
   Mutation sets or unsets passed mark to event
@@ -628,7 +628,7 @@ extend type Mutation {
     True - set mark, false - remove mark
     """
     enabled: Boolean!
-  ): BulkSetEventMarksResponse! @requireUserInWorkspace
+  ): BulkSetEventMarksResponse! @requireUserInWorkspace(projectArgs: ["projectId"])
 
   """
   Remove event and all related data (repetitions, daily events)
@@ -643,7 +643,7 @@ extend type Mutation {
     ID of the event to remove
     """
     eventId: ID!
-  ): Boolean! @requireAdmin
+  ): Boolean! @requireAdmin(projectArgs: ["projectId"])
 
   """
   Namespace that contains only mutations related to the events

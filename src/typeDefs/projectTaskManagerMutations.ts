@@ -35,7 +35,7 @@ export default gql`
       Project ID to disconnect Task Manager from
       """
       projectId: ID!
-    ): Project! @requireAdmin
+    ): Project! @requireAdmin(projectArgs: ["projectId"])
 
     """
     Update Task Manager settings for project
@@ -45,6 +45,6 @@ export default gql`
       Task Manager settings input
       """
       input: UpdateTaskManagerSettingsInput!
-    ): Project! @requireAdmin
+    ): Project! @requireAdmin(projectArgs: ["input.projectId"])
   }
 `;

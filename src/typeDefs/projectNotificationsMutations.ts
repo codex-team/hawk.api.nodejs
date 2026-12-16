@@ -118,7 +118,7 @@ export default gql`
     createProjectNotificationsRule(
       "Data for creating"
       input: CreateProjectNotificationsRuleInput!
-    ): ProjectNotificationsRule @requireAdmin
+    ): ProjectNotificationsRule @requireAdmin(projectArgs: ["input.projectId"])
 
     """
     Updates existing notifications rule
@@ -126,7 +126,7 @@ export default gql`
     updateProjectNotificationsRule(
       "Data for updating"
       input: UpdateProjectNotificationsRuleInput!
-    ): ProjectNotificationsRule @requireAdmin
+    ): ProjectNotificationsRule @requireAdmin(projectArgs: ["input.projectId"])
 
     """
     Removes notifications rule from project
@@ -134,7 +134,7 @@ export default gql`
     deleteProjectNotificationsRule(
       "Data for deleting"
       input: ProjectNotificationRulePointer!
-    ): ProjectNotificationsRule @requireAdmin
+    ): ProjectNotificationsRule @requireAdmin(projectArgs: ["input.projectId"])
 
     """
     Toggles isEnabled field in in project notifications rule
@@ -142,7 +142,7 @@ export default gql`
     toggleProjectNotificationsRuleEnabledState(
       "Data for toggling"
       input: ProjectNotificationRulePointer
-    ): ProjectNotificationsRule @requireAdmin
+    ): ProjectNotificationsRule @requireAdmin(projectArgs: ["input.projectId"])
 
     """
     Unsubscribes from notifications by disabling the rule

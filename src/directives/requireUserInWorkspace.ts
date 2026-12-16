@@ -3,6 +3,13 @@ import { mapSchema, MapperKind, getDirective } from '@graphql-tools/utils';
 import { ResolverContextBase, UnknownGraphQLResolverResult } from '../types/graphql';
 import { ForbiddenError } from 'apollo-server-express';
 import { requireUserId } from './checkUser';
+import {
+  assertLocatorConfig,
+  collectConfiguredLocators,
+  normalizeArgList,
+  WorkspaceLocator,
+  WorkspaceLocatorConfig
+} from './workspaceLocators';
 
 /**
  * Throw error from sync function
@@ -57,53 +64,44 @@ export async function checkUserInWorkspaceByProjectId(context: ResolverContextBa
 }
 
 /**
- * Resolve workspace or project id from field args.
- * Supports the argument shapes used by @requireUserInWorkspace fields.
+ * Authorize the caller against every collected locator
  *
- * @param args - GraphQL field arguments
- * @returns locator describing how to authorize, or null when none is present
+ * @param context - request context
+ * @param locators - workspace/project locators from args
  */
-function resolveWorkspaceLocator(args: {
-  workspaceId?: string;
-  projectId?: string;
-  input?: {
-    workspaceId?: string;
-    projectId?: string;
-  };
-}): { kind: 'workspace'; id: string } | { kind: 'project'; id: string } | null {
-  if (args.workspaceId) {
-    return {
-      kind: 'workspace',
-      id: args.workspaceId,
-    };
+async function authorizeAllLocators(
+  context: ResolverContextBase,
+  locators: WorkspaceLocator[]
+): Promise<void> {
+  for (const locator of locators) {
+    if (locator.kind === 'workspace') {
+      await checkUserInWorkspaceByWorkspaceId(context, locator.id);
+    } else {
+      await checkUserInWorkspaceByProjectId(context, locator.id);
+    }
   }
-
-  if (args.projectId) {
-    return {
-      kind: 'project',
-      id: args.projectId,
-    };
-  }
-
-  if (args.input?.projectId) {
-    return {
-      kind: 'project',
-      id: args.input.projectId,
-    };
-  }
-
-  if (args.input?.workspaceId) {
-    return {
-      kind: 'workspace',
-      id: args.input.workspaceId,
-    };
-  }
-
-  return null;
 }
 
 /**
- * Defines directive for checking user in workspace
+ * Parse locator configuration from the directive AST arguments
+ *
+ * @param directiveArgs - raw directive arguments from getDirective
+ * @returns normalized locator configuration
+ */
+function parseLocatorConfig(directiveArgs: Record<string, unknown> | undefined): WorkspaceLocatorConfig {
+  return {
+    workspaceArgs: normalizeArgList(directiveArgs?.workspaceArgs),
+    projectArgs: normalizeArgList(directiveArgs?.projectArgs),
+    workspaceIdListArgs: normalizeArgList(directiveArgs?.workspaceIdListArgs),
+  };
+}
+
+/**
+ * Defines directive for checking user in workspace.
+ *
+ * Locator paths must be declared explicitly via workspaceArgs, projectArgs,
+ * and/or workspaceIdListArgs (dot paths supported). Every resolved locator
+ * must pass. Missing configuration fails at schema build time.
  *
  * @param directiveName - directive name to use in the schema
  */
@@ -114,54 +112,77 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
   return {
     requireUserInWorkspaceDirectiveTypeDefs: `
     """
-    Directive for checking user in workspace
+    Directive for checking user in workspace.
+    Declare which args identify the workspace/project explicitly.
     """
-    directive @${directiveName} on FIELD_DEFINITION
+    directive @${directiveName}(
+      """
+      Dot paths to workspace id arguments, e.g. "workspaceId" or "input.workspaceId"
+      """
+      workspaceArgs: [String!] = []
+
+      """
+      Dot paths to project id arguments, e.g. "projectId" or "input.projectId"
+      """
+      projectArgs: [String!] = []
+
+      """
+      Dot paths to arrays of workspace ids, e.g. "ids"
+      """
+      workspaceIdListArgs: [String!] = []
+    ) on FIELD_DEFINITION
     `,
     requireUserInWorkspaceDirectiveTransformer: (schema: GraphQLSchema) =>
       mapSchema(schema, {
-        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName) => {
-          const hasDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
+        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName, typeName) => {
+          const directiveArgs = getDirective(schema, fieldConfig, directiveName)?.[0] as
+            | Record<string, unknown>
+            | undefined;
 
-          if (hasDirective) {
-            const { resolve = defaultFieldResolver } = fieldConfig;
+          if (!directiveArgs) {
+            return fieldConfig;
+          }
+
+          const locatorConfig = parseLocatorConfig(directiveArgs);
+
+          assertLocatorConfig(locatorConfig, directiveName, typeName, fieldName);
+
+          const { resolve = defaultFieldResolver } = fieldConfig;
+
+          /**
+           * New field resolver
+           *
+           * @param resolverArgs - default GraphQL resolver args
+           */
+          fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
+            const [, args, context] = resolverArgs;
 
             /**
-             * New field resolver
-             *
-             * @param resolverArgs - default GraphQL resolver args
+             * Authenticate first so expired tokens surface as
+             * ACCESS_TOKEN_EXPIRED_ERROR and anonymous callers as
+             * UNAUTHENTICATED, before locator / membership checks.
              */
-            fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
-              const [, args, context] = resolverArgs;
+            requireUserId(context);
 
+            const {
+              locators,
+              hasEmptyIdList,
+            } = collectConfiguredLocators(args as Record<string, unknown>, locatorConfig);
+
+            if (locators.length === 0 && !hasEmptyIdList) {
               /**
-               * Authenticate first so expired tokens surface as
-               * ACCESS_TOKEN_EXPIRED_ERROR and anonymous callers as
-               * UNAUTHENTICATED, before locator / membership checks.
+               * Fail closed: never skip membership when configured paths
+               * did not yield a workspace/project id.
                */
-              requireUserId(context);
+              throw new ForbiddenError(
+                `Cannot authorize field "${fieldName}": workspace or project id is required`
+              );
+            }
 
-              const locator = resolveWorkspaceLocator(args);
+            await authorizeAllLocators(context, locators);
 
-              if (!locator) {
-                /**
-                 * Fail closed: never skip membership when the workspace cannot
-                 * be determined from the field arguments.
-                 */
-                throw new ForbiddenError(
-                  `Cannot authorize field "${fieldName}": workspace or project id is required`
-                );
-              }
-
-              if (locator.kind === 'workspace') {
-                await checkUserInWorkspaceByWorkspaceId(context, locator.id);
-              } else {
-                await checkUserInWorkspaceByProjectId(context, locator.id);
-              }
-
-              return resolve.apply(this, resolverArgs);
-            };
-          }
+            return resolve.apply(this, resolverArgs);
+          };
 
           return fieldConfig;
         },

@@ -4,6 +4,13 @@ import { ResolverContextBase, ResolverContextWithUser, UnknownGraphQLResolverRes
 import { ForbiddenError, UserInputError } from 'apollo-server-express';
 import WorkspaceModel from '../models/workspace';
 import { requireUserId } from './checkUser';
+import {
+  assertLocatorConfig,
+  collectConfiguredLocators,
+  normalizeArgList,
+  WorkspaceLocator,
+  WorkspaceLocatorConfig
+} from './workspaceLocators';
 
 /**
  * Require an authenticated user before admin checks.
@@ -56,17 +63,45 @@ async function checkByProjectId(context: ResolverContextWithUser, projectId: str
 }
 
 /**
- * Defines directive for accessing to a field only for admins
+ * Authorize the caller against every collected locator
  *
- * Order to check workspace or project id:
- * 1) args.workspaceId
- * 2) args.input.workspaceId
- * 3) args.projectId
- * 4) args.input.projectId
- * 5) args.id (treated as project id)
- * 6) args.ids (workspace ids array; each entry is checked)
+ * @param context - authenticated resolver context
+ * @param locators - workspace/project locators from args
+ */
+async function authorizeAllLocators(
+  context: ResolverContextWithUser,
+  locators: WorkspaceLocator[]
+): Promise<void> {
+  for (const locator of locators) {
+    if (locator.kind === 'workspace') {
+      await checkByWorkspaceId(context, locator.id);
+    } else {
+      await checkByProjectId(context, locator.id);
+    }
+  }
+}
+
+/**
+ * Parse locator configuration from the directive AST arguments
  *
- * If none of these are present, authorization fails closed.
+ * @param directiveArgs - raw directive arguments from getDirective
+ * @returns normalized locator configuration
+ */
+function parseLocatorConfig(directiveArgs: Record<string, unknown> | undefined): WorkspaceLocatorConfig {
+  return {
+    workspaceArgs: normalizeArgList(directiveArgs?.workspaceArgs),
+    projectArgs: normalizeArgList(directiveArgs?.projectArgs),
+    workspaceIdListArgs: normalizeArgList(directiveArgs?.workspaceIdListArgs),
+  };
+}
+
+/**
+ * Defines directive for accessing to a field only for admins.
+ *
+ * Locator paths must be declared explicitly via workspaceArgs, projectArgs,
+ * and/or workspaceIdListArgs (dot paths supported). Every resolved locator
+ * must pass. An empty workspace id list authorizes nothing and returns no
+ * foreign data. Missing configuration fails at schema build time.
  *
  * @param directiveName - directive name to use in the schema
  */
@@ -77,65 +112,74 @@ export default function requireAdminDirective(directiveName = 'requireAdmin'): {
   return {
     requireAdminDirectiveTypeDefs: `
     """
-    Access to the field only for admins
+    Access to the field only for admins.
+    Declare which args identify the workspace/project explicitly.
     """
-    directive @${directiveName} on FIELD_DEFINITION
+    directive @${directiveName}(
+      """
+      Dot paths to workspace id arguments, e.g. "workspaceId" or "input.workspaceId"
+      """
+      workspaceArgs: [String!] = []
+
+      """
+      Dot paths to project id arguments, e.g. "projectId", "id", or "input.projectId"
+      """
+      projectArgs: [String!] = []
+
+      """
+      Dot paths to arrays of workspace ids, e.g. "ids"
+      """
+      workspaceIdListArgs: [String!] = []
+    ) on FIELD_DEFINITION
     `,
     requireAdminDirectiveTransformer: (schema: GraphQLSchema) =>
       mapSchema(schema, {
-        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName) => {
-          const hasDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
+        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName, typeName) => {
+          const directiveArgs = getDirective(schema, fieldConfig, directiveName)?.[0] as
+            | Record<string, unknown>
+            | undefined;
 
-          if (hasDirective) {
-            const {
-              resolve = defaultFieldResolver,
-            } = fieldConfig;
+          if (!directiveArgs) {
+            return fieldConfig;
+          }
+
+          const locatorConfig = parseLocatorConfig(directiveArgs);
+
+          assertLocatorConfig(locatorConfig, directiveName, typeName, fieldName);
+
+          const {
+            resolve = defaultFieldResolver,
+          } = fieldConfig;
+
+          /**
+           * New field resolver
+           *
+           * @param resolverArgs - default GraphQL resolver args
+           */
+          fieldConfig.resolve = async (...resolverArgs): UnknownGraphQLResolverResult => {
+            const [, args, context] = resolverArgs;
 
             /**
-             * New field resolver
-             *
-             * @param resolverArgs - default GraphQL resolver args
+             * Authenticate first so expired tokens surface as
+             * ACCESS_TOKEN_EXPIRED_ERROR before locator checks.
              */
-            fieldConfig.resolve = async (...resolverArgs): UnknownGraphQLResolverResult => {
-              const [, args, context] = resolverArgs;
+            requireAuthenticatedUser(context);
 
-              /**
-               * Authenticate first so expired tokens surface as
-               * ACCESS_TOKEN_EXPIRED_ERROR before locator checks.
-               */
-              requireAuthenticatedUser(context);
+            const {
+              locators,
+              hasEmptyIdList,
+            } = collectConfiguredLocators(args as Record<string, unknown>, locatorConfig);
 
-              if (args.workspaceId) {
-                await checkByWorkspaceId(context, args.workspaceId);
-              } else if (args.input?.workspaceId) {
-                await checkByWorkspaceId(context, args.input.workspaceId);
-              } else if (args.projectId) {
-                await checkByProjectId(context, args.projectId);
-              } else if (args.input?.projectId) {
-                await checkByProjectId(context, args.input.projectId);
-              } else if (args.id) {
-                /**
-                 * Several project mutations pass the project id as `id`
-                 */
-                await checkByProjectId(context, args.id);
-              } else if (Array.isArray(args.ids)) {
-                /**
-                 * Queries like businessOperations(ids: [ID!]) authorize each
-                 * requested workspace. An empty list authorizes nothing and
-                 * returns no foreign data.
-                 */
-                for (const workspaceId of args.ids) {
-                  await checkByWorkspaceId(context, workspaceId);
-                }
-              } else {
-                throw new ForbiddenError(
-                  `Cannot authorize field "${fieldName}": workspace or project id is required`
-                );
-              }
+            if (locators.length === 0 && !hasEmptyIdList) {
+              throw new ForbiddenError(
+                `Cannot authorize field "${fieldName}": workspace or project id is required`
+              );
+            }
 
-              return resolve(...resolverArgs);
-            };
-          }
+            await authorizeAllLocators(context, locators);
+
+            return resolve(...resolverArgs);
+          };
 
           return fieldConfig;
         },

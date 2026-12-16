@@ -17,6 +17,7 @@ const {
 } = requireAdminDirective();
 
 const projectId = '5f0000000000000000000001';
+const foreignProjectId = '5f0000000000000000000097';
 const workspaceId = '5f0000000000000000000002';
 const foreignWorkspaceId = '5f0000000000000000000098';
 const memberUserId = '5f0000000000000000000003';
@@ -46,20 +47,40 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
         }
 
         type Query {
-          project(projectId: ID!): Project @requireUserInWorkspace
+          project(projectId: ID!): Project @requireUserInWorkspace(projectArgs: ["projectId"])
           """
-          Intentionally missing workspace/project args — must fail closed
+          Configured locator path that may be missing at runtime
           """
-          danglingWorkspaceField(note: String): Project @requireUserInWorkspace
-          businessOperations(ids: [ID!] = []): [BusinessOperation!]! @requireAdmin
-          danglingAdminField(note: String): Project @requireAdmin
+          danglingWorkspaceField(note: String): Project @requireUserInWorkspace(projectArgs: ["projectId"])
+          businessOperations(ids: [ID!] = []): [BusinessOperation!]! @requireAdmin(workspaceIdListArgs: ["ids"])
+          danglingAdminField(note: String): Project @requireAdmin(projectArgs: ["projectId"])
+          """
+          Two locators: both workspaceId and input.projectId must pass
+          """
+          mixedMembership(
+            workspaceId: ID!
+            input: MixedProjectInput!
+          ): Project @requireUserInWorkspace(
+            workspaceArgs: ["workspaceId"]
+            projectArgs: ["input.projectId"]
+          )
         }
 
         type Mutation {
-          updateAssignee(input: UpdateAssigneeInput!): Project! @requireUserInWorkspace
-          updateLastProjectVisit(projectId: ID!): Boolean! @requireUserInWorkspace
-          updateProject(id: ID!, name: String!): Project! @requireAdmin
-          toggleRule(input: RulePointer): Project @requireAdmin
+          updateAssignee(input: UpdateAssigneeInput!): Project! @requireUserInWorkspace(projectArgs: ["input.projectId"])
+          updateLastProjectVisit(projectId: ID!): Boolean! @requireUserInWorkspace(projectArgs: ["projectId"])
+          updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArgs: ["id"])
+          toggleRule(input: RulePointer): Project @requireAdmin(projectArgs: ["input.projectId"])
+          """
+          Two locators: admin of workspaceId alone must not unlock input.projectId
+          """
+          mixedAdminAccess(
+            workspaceId: ID!
+            input: MixedProjectInput!
+          ): Project! @requireAdmin(
+            workspaceArgs: ["workspaceId"]
+            projectArgs: ["input.projectId"]
+          )
         }
 
         input UpdateAssigneeInput {
@@ -71,40 +92,92 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
           projectId: ID!
           ruleId: ID!
         }
+
+        input MixedProjectInput {
+          projectId: ID!
+        }
       `,
     ],
     resolvers: {
       Query: {
-        project: (_root, args) => ({
+        project: (_root: unknown, args: { projectId: string }): {
+          id: string;
+          name: string;
+        } => ({
           id: args.projectId,
           name: 'Secret Project',
         }),
-        danglingWorkspaceField: () => ({
+        danglingWorkspaceField: (): {
+          id: string;
+          name: string;
+        } => ({
           id: 'should-not-resolve',
           name: 'leak',
         }),
-        businessOperations: (_root, args) => args.ids.map((id: string) => ({
+        businessOperations: (_root: unknown, args: { ids: string[] }): Array<{
+          id: string;
+          workspaceId: string;
+        }> => args.ids.map((id: string) => ({
           id: `op-${id}`,
           workspaceId: id,
         })),
-        danglingAdminField: () => ({
+        danglingAdminField: (): {
+          id: string;
+          name: string;
+        } => ({
           id: 'should-not-resolve',
           name: 'leak',
         }),
+        mixedMembership: (_root: unknown, args: {
+          workspaceId: string;
+          input: { projectId: string };
+        }): {
+          id: string;
+          name: string;
+        } => ({
+          id: args.input.projectId,
+          name: args.workspaceId,
+        }),
       },
       Mutation: {
-        updateAssignee: (_root, args) => ({
+        updateAssignee: (_root: unknown, args: {
+          input: { projectId: string };
+        }): {
+          id: string;
+          name: string;
+        } => ({
           id: args.input.projectId,
           name: 'assigned',
         }),
-        updateLastProjectVisit: () => true,
-        updateProject: (_root, args) => ({
+        updateLastProjectVisit: (): boolean => true,
+        updateProject: (_root: unknown, args: {
+          id: string;
+          name: string;
+        }): {
+          id: string;
+          name: string;
+        } => ({
           id: args.id,
           name: args.name,
         }),
-        toggleRule: (_root, args) => ({
+        toggleRule: (_root: unknown, args: {
+          input: { projectId: string };
+        }): {
+          id: string;
+          name: string;
+        } => ({
           id: args.input.projectId,
           name: 'toggled',
+        }),
+        mixedAdminAccess: (_root: unknown, args: {
+          workspaceId: string;
+          input: { projectId: string };
+        }): {
+          id: string;
+          name: string;
+        } => ({
+          id: args.input.projectId,
+          name: args.workspaceId,
         }),
       },
     },
@@ -138,15 +211,23 @@ function contextForUser(
     factories: {
       projectsFactory: {
         findById: jest.fn().mockImplementation(async (id: string) => {
-          if (id !== projectId) {
-            return null;
+          if (id === projectId) {
+            return {
+              workspaceId: {
+                toString: (): string => workspaceId,
+              },
+            };
           }
 
-          return {
-            workspaceId: {
-              toString: () => workspaceId,
-            },
-          };
+          if (id === foreignProjectId) {
+            return {
+              workspaceId: {
+                toString: (): string => foreignWorkspaceId,
+              },
+            };
+          }
+
+          return null;
         }),
       },
       workspacesFactory: {
@@ -171,7 +252,7 @@ function contextForUser(
 describe('workspace authorization fail-closed', () => {
   const schema = buildSchema();
 
-  it('rejects @requireUserInWorkspace when no workspace/project args are present', async () => {
+  it('rejects @requireUserInWorkspace when configured locator value is missing', async () => {
     const result = await graphql({
       schema,
       source: 'query { danglingWorkspaceField(note: "x") { id name } }',
@@ -204,7 +285,9 @@ describe('workspace authorization fail-closed', () => {
     });
 
     expect(result.errors).toBeUndefined();
-    expect(result.data?.updateAssignee).toEqual({ id: projectId });
+    expect(result.data?.updateAssignee).toEqual({
+      id: projectId,
+    });
   });
 
   it('rejects outsider businessOperations for a foreign workspace id', async () => {
@@ -238,7 +321,7 @@ describe('workspace authorization fail-closed', () => {
     ]);
   });
 
-  it('rejects @requireAdmin when workspace/project cannot be determined', async () => {
+  it('rejects @requireAdmin when configured locator value is missing', async () => {
     const result = await graphql({
       schema,
       source: 'query { danglingAdminField(note: "x") { id name } }',
@@ -306,7 +389,7 @@ describe('workspace authorization fail-closed', () => {
     expect(result.errors?.[0].extensions?.code).toBe(errorCodes.AUTH_ACCESS_TOKEN_EXPIRED_ERROR);
   });
 
-  it('returns UNAUTHENTICATED for anonymous caller on @requireUserInWorkspace without locator', async () => {
+  it('returns UNAUTHENTICATED for anonymous caller on @requireUserInWorkspace without locator value', async () => {
     const context = contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]);
 
     context.user = {
@@ -323,7 +406,7 @@ describe('workspace authorization fail-closed', () => {
     expect(result.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
   });
 
-  it('returns UNAUTHENTICATED for anonymous caller on @requireAdmin without locator', async () => {
+  it('returns UNAUTHENTICATED for anonymous caller on @requireAdmin without locator value', async () => {
     const context = contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]);
 
     context.user = {
@@ -338,5 +421,127 @@ describe('workspace authorization fail-closed', () => {
 
     expect(result.data?.danglingAdminField).toBeNull();
     expect(result.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('rejects @requireUserInWorkspace when one of two locators is foreign', async () => {
+    const result = await graphql({
+      schema,
+      source: `query {
+        mixedMembership(
+          workspaceId: "${workspaceId}"
+          input: { projectId: "${foreignProjectId}" }
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.data?.mixedMembership).toBeNull();
+    expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+  });
+
+  it('allows @requireUserInWorkspace when both locators belong to the member', async () => {
+    const result = await graphql({
+      schema,
+      source: `query {
+        mixedMembership(
+          workspaceId: "${workspaceId}"
+          input: { projectId: "${projectId}" }
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.mixedMembership).toEqual({
+      id: projectId,
+      name: workspaceId,
+    });
+  });
+
+  it('rejects @requireAdmin when one of two locators is foreign', async () => {
+    const result = await graphql({
+      schema,
+      source: `mutation {
+        mixedAdminAccess(
+          workspaceId: "${workspaceId}"
+          input: { projectId: "${foreignProjectId}" }
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.data?.mixedAdminAccess).toBeFalsy();
+    expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+  });
+
+  it('allows @requireAdmin when both locators belong to the admin', async () => {
+    const result = await graphql({
+      schema,
+      source: `mutation {
+        mixedAdminAccess(
+          workspaceId: "${workspaceId}"
+          input: { projectId: "${projectId}" }
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.mixedAdminAccess).toEqual({
+      id: projectId,
+      name: workspaceId,
+    });
+  });
+
+  it('throws at schema build time when @requireAdmin has no locator config', () => {
+    const bareSchema = makeExecutableSchema({
+      typeDefs: [
+        requireAdminDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          type Query {
+            dangling: Project @requireAdmin
+          }
+        `,
+      ],
+      resolvers: {
+        Query: {
+          dangling: (): { id: string } => ({
+            id: 'x',
+          }),
+        },
+      },
+    });
+
+    expect(() => requireAdminDirectiveTransformer(bareSchema)).toThrow(
+      /@requireAdmin on Query\.dangling requires workspaceArgs, projectArgs, or workspaceIdListArgs/
+    );
+  });
+
+  it('throws at schema build time when @requireUserInWorkspace has no locator config', () => {
+    const bareSchema = makeExecutableSchema({
+      typeDefs: [
+        requireUserInWorkspaceDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          type Query {
+            dangling: Project @requireUserInWorkspace
+          }
+        `,
+      ],
+      resolvers: {
+        Query: {
+          dangling: (): { id: string } => ({
+            id: 'x',
+          }),
+        },
+      },
+    });
+
+    expect(() => requireUserInWorkspaceDirectiveTransformer(bareSchema)).toThrow(
+      /@requireUserInWorkspace on Query\.dangling requires workspaceArgs, projectArgs, or workspaceIdListArgs/
+    );
   });
 });
