@@ -10,19 +10,19 @@ export type WorkspaceLocator =
  */
 export interface WorkspaceLocatorConfig {
   /**
-   * Dot paths to single workspace id values (e.g. "workspaceId", "input.workspaceId")
+   * Dot path to a single workspace id (e.g. "workspaceId", "input.workspaceId")
    */
-  workspaceArgs: string[];
+  workspaceArg?: string;
 
   /**
-   * Dot paths to single project id values (e.g. "projectId", "id", "input.projectId")
+   * Dot path to a single project id (e.g. "projectId", "id", "input.projectId")
    */
-  projectArgs: string[];
+  projectArg?: string;
 
   /**
-   * Dot paths to arrays of workspace ids (e.g. "ids")
+   * Dot path to an array of workspace ids (e.g. "ids")
    */
-  workspaceIdListArgs: string[];
+  workspaceIdListArg?: string;
 }
 
 /**
@@ -48,17 +48,19 @@ export function getArgByPath(args: Record<string, unknown>, path: string): unkno
 }
 
 /**
- * Normalize directive argument lists from GraphQL (null/undefined → [])
+ * Normalize an optional directive string argument
  *
  * @param value - directive argument value
- * @returns string array
+ * @returns non-empty string or undefined
  */
-export function normalizeArgList(value: unknown): string[] {
-  if (!Array.isArray(value)) {
-    return [];
+export function normalizeArgPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
   }
 
-  return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+  const trimmed = value.trim();
+
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /**
@@ -75,14 +77,11 @@ export function assertLocatorConfig(
   typeName: string,
   fieldName: string
 ): void {
-  const hasConfig =
-    config.workspaceArgs.length > 0 ||
-    config.projectArgs.length > 0 ||
-    config.workspaceIdListArgs.length > 0;
+  const hasConfig = Boolean(config.workspaceArg || config.projectArg || config.workspaceIdListArg);
 
   if (!hasConfig) {
     throw new Error(
-      `@${directiveName} on ${typeName}.${fieldName} requires workspaceArgs, projectArgs, or workspaceIdListArgs`
+      `@${directiveName} on ${typeName}.${fieldName} requires workspaceArg, projectArg, or workspaceIdListArg`
     );
   }
 }
@@ -103,8 +102,8 @@ export function collectConfiguredLocators(
   const locators: WorkspaceLocator[] = [];
   let hasEmptyIdList = false;
 
-  for (const path of config.workspaceArgs) {
-    const value = getArgByPath(args, path);
+  if (config.workspaceArg) {
+    const value = getArgByPath(args, config.workspaceArg);
 
     if (typeof value === 'string' && value.length > 0) {
       locators.push({
@@ -114,8 +113,8 @@ export function collectConfiguredLocators(
     }
   }
 
-  for (const path of config.projectArgs) {
-    const value = getArgByPath(args, path);
+  if (config.projectArg) {
+    const value = getArgByPath(args, config.projectArg);
 
     if (typeof value === 'string' && value.length > 0) {
       locators.push({
@@ -125,24 +124,21 @@ export function collectConfiguredLocators(
     }
   }
 
-  for (const path of config.workspaceIdListArgs) {
-    const value = getArgByPath(args, path);
+  if (config.workspaceIdListArg) {
+    const value = getArgByPath(args, config.workspaceIdListArg);
 
-    if (!Array.isArray(value)) {
-      continue;
-    }
-
-    if (value.length === 0) {
-      hasEmptyIdList = true;
-      continue;
-    }
-
-    for (const workspaceId of value) {
-      if (typeof workspaceId === 'string' && workspaceId.length > 0) {
-        locators.push({
-          kind: 'workspace',
-          id: workspaceId,
-        });
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        hasEmptyIdList = true;
+      } else {
+        for (const workspaceId of value) {
+          if (typeof workspaceId === 'string' && workspaceId.length > 0) {
+            locators.push({
+              kind: 'workspace',
+              id: workspaceId,
+            });
+          }
+        }
       }
     }
   }

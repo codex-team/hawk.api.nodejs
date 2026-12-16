@@ -25,14 +25,14 @@ const schema = makeExecutableSchema({
     directive @renameFrom(name: String!) on FIELD_DEFINITION
     directive @default(value: String!) on FIELD_DEFINITION
     directive @requireUserInWorkspace(
-      workspaceArgs: [String!] = []
-      projectArgs: [String!] = []
-      workspaceIdListArgs: [String!] = []
+      workspaceArg: String
+      projectArg: String
+      workspaceIdListArg: String
     ) on FIELD_DEFINITION
     directive @requireAdmin(
-      workspaceArgs: [String!] = []
-      projectArgs: [String!] = []
-      workspaceIdListArgs: [String!] = []
+      workspaceArg: String
+      projectArg: String
+      workspaceIdListArg: String
     ) on FIELD_DEFINITION
   `],
   resolvers: {

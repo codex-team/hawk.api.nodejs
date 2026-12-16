@@ -6,7 +6,7 @@ import { requireUserId } from './checkUser';
 import {
   assertLocatorConfig,
   collectConfiguredLocators,
-  normalizeArgList,
+  normalizeArgPath,
   WorkspaceLocator,
   WorkspaceLocatorConfig
 } from './workspaceLocators';
@@ -90,17 +90,17 @@ async function authorizeAllLocators(
  */
 function parseLocatorConfig(directiveArgs: Record<string, unknown> | undefined): WorkspaceLocatorConfig {
   return {
-    workspaceArgs: normalizeArgList(directiveArgs?.workspaceArgs),
-    projectArgs: normalizeArgList(directiveArgs?.projectArgs),
-    workspaceIdListArgs: normalizeArgList(directiveArgs?.workspaceIdListArgs),
+    workspaceArg: normalizeArgPath(directiveArgs?.workspaceArg),
+    projectArg: normalizeArgPath(directiveArgs?.projectArg),
+    workspaceIdListArg: normalizeArgPath(directiveArgs?.workspaceIdListArg),
   };
 }
 
 /**
  * Defines directive for checking user in workspace.
  *
- * Locator paths must be declared explicitly via workspaceArgs, projectArgs,
- * and/or workspaceIdListArgs (dot paths supported). Every resolved locator
+ * Locator paths must be declared explicitly via workspaceArg, projectArg,
+ * and/or workspaceIdListArg (dot paths supported). Every resolved locator
  * must pass. Missing configuration fails at schema build time.
  *
  * @param directiveName - directive name to use in the schema
@@ -117,19 +117,19 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
     """
     directive @${directiveName}(
       """
-      Dot paths to workspace id arguments, e.g. "workspaceId" or "input.workspaceId"
+      Dot path to a workspace id argument, e.g. "workspaceId" or "input.workspaceId"
       """
-      workspaceArgs: [String!] = []
+      workspaceArg: String
 
       """
-      Dot paths to project id arguments, e.g. "projectId" or "input.projectId"
+      Dot path to a project id argument, e.g. "projectId" or "input.projectId"
       """
-      projectArgs: [String!] = []
+      projectArg: String
 
       """
-      Dot paths to arrays of workspace ids, e.g. "ids"
+      Dot path to an array of workspace ids, e.g. "ids"
       """
-      workspaceIdListArgs: [String!] = []
+      workspaceIdListArg: String
     ) on FIELD_DEFINITION
     `,
     requireUserInWorkspaceDirectiveTransformer: (schema: GraphQLSchema) =>

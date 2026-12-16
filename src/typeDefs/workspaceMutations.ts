@@ -57,7 +57,7 @@ export default gql`
   type WorkspaceMutations {
     cancelSubscription(
       input: CancelSubscriptionInput!
-    ): CancelSubscriptionResponse! @requireAdmin(workspaceArgs: ["input.workspaceId"])
+    ): CancelSubscriptionResponse! @requireAdmin(workspaceArg: "input.workspaceId")
   }
 
   extend type Mutation {
@@ -67,7 +67,7 @@ export default gql`
     """
     changeWorkspacePlanToDefault(
         input: changeWorkspacePlanToDefaultInput
-    ): changeWorkspacePlanToDefaultResponse! @requireAdmin(workspaceArgs: ["input.workspaceId"])
+    ): changeWorkspacePlanToDefaultResponse! @requireAdmin(workspaceArg: "input.workspaceId")
 
     """
     Namespace for workspaces mutations

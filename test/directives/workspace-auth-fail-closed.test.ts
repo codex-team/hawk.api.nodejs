@@ -47,13 +47,13 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
         }
 
         type Query {
-          project(projectId: ID!): Project @requireUserInWorkspace(projectArgs: ["projectId"])
+          project(projectId: ID!): Project @requireUserInWorkspace(projectArg: "projectId")
           """
           Configured locator path that may be missing at runtime
           """
-          danglingWorkspaceField(note: String): Project @requireUserInWorkspace(projectArgs: ["projectId"])
-          businessOperations(ids: [ID!] = []): [BusinessOperation!]! @requireAdmin(workspaceIdListArgs: ["ids"])
-          danglingAdminField(note: String): Project @requireAdmin(projectArgs: ["projectId"])
+          danglingWorkspaceField(note: String): Project @requireUserInWorkspace(projectArg: "projectId")
+          businessOperations(ids: [ID!] = []): [BusinessOperation!]! @requireAdmin(workspaceIdListArg: "ids")
+          danglingAdminField(note: String): Project @requireAdmin(projectArg: "projectId")
           """
           Two locators: both workspaceId and input.projectId must pass
           """
@@ -61,16 +61,16 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
             workspaceId: ID!
             input: MixedProjectInput!
           ): Project @requireUserInWorkspace(
-            workspaceArgs: ["workspaceId"]
-            projectArgs: ["input.projectId"]
+            workspaceArg: "workspaceId"
+            projectArg: "input.projectId"
           )
         }
 
         type Mutation {
-          updateAssignee(input: UpdateAssigneeInput!): Project! @requireUserInWorkspace(projectArgs: ["input.projectId"])
-          updateLastProjectVisit(projectId: ID!): Boolean! @requireUserInWorkspace(projectArgs: ["projectId"])
-          updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArgs: ["id"])
-          toggleRule(input: RulePointer): Project @requireAdmin(projectArgs: ["input.projectId"])
+          updateAssignee(input: UpdateAssigneeInput!): Project! @requireUserInWorkspace(projectArg: "input.projectId")
+          updateLastProjectVisit(projectId: ID!): Boolean! @requireUserInWorkspace(projectArg: "projectId")
+          updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArg: "id")
+          toggleRule(input: RulePointer): Project @requireAdmin(projectArg: "input.projectId")
           """
           Two locators: admin of workspaceId alone must not unlock input.projectId
           """
@@ -78,8 +78,8 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
             workspaceId: ID!
             input: MixedProjectInput!
           ): Project! @requireAdmin(
-            workspaceArgs: ["workspaceId"]
-            projectArgs: ["input.projectId"]
+            workspaceArg: "workspaceId"
+            projectArg: "input.projectId"
           )
         }
 
@@ -515,7 +515,7 @@ describe('workspace authorization fail-closed', () => {
     });
 
     expect(() => requireAdminDirectiveTransformer(bareSchema)).toThrow(
-      /@requireAdmin on Query\.dangling requires workspaceArgs, projectArgs, or workspaceIdListArgs/
+      /@requireAdmin on Query\.dangling requires workspaceArg, projectArg, or workspaceIdListArg/
     );
   });
 
@@ -541,7 +541,7 @@ describe('workspace authorization fail-closed', () => {
     });
 
     expect(() => requireUserInWorkspaceDirectiveTransformer(bareSchema)).toThrow(
-      /@requireUserInWorkspace on Query\.dangling requires workspaceArgs, projectArgs, or workspaceIdListArgs/
+      /@requireUserInWorkspace on Query\.dangling requires workspaceArg, projectArg, or workspaceIdListArg/
     );
   });
 });

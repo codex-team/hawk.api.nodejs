@@ -49,13 +49,13 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
 
         type Query {
           plans: [Plan!]! @allowAnon
-          project(projectId: ID!): Project @requireUserInWorkspace(projectArgs: ["projectId"])
+          project(projectId: ID!): Project @requireUserInWorkspace(projectArg: "projectId")
         }
 
         type Mutation {
           resetPassword(email: String!): Boolean! @allowAnon
           login(email: String!, password: String!): Tokens! @allowAnon
-          updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArgs: ["id"])
+          updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArg: "id")
           createWorkspace(name: String!): Project!
         }
       `,
