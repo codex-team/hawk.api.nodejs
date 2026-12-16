@@ -1,18 +1,18 @@
 import { defaultFieldResolver, GraphQLSchema } from 'graphql';
 import { mapSchema, MapperKind, getDirective } from '@graphql-tools/utils';
 import { ResolverContextBase, ResolverContextWithUser, UnknownGraphQLResolverResult } from '../types/graphql';
-import { AuthenticationError, ForbiddenError, UserInputError } from 'apollo-server-express';
+import { ForbiddenError, UserInputError } from 'apollo-server-express';
 import WorkspaceModel from '../models/workspace';
+import { requireUserId } from './checkUser';
 
 /**
- * Require an authenticated user before admin checks
+ * Require an authenticated user before admin checks.
+ * Preserves AccessTokenExpiredError for expired JWTs.
  *
  * @param context - resolver context
  */
 function requireAuthenticatedUser(context: ResolverContextBase): asserts context is ResolverContextWithUser {
-  if (!context.user?.id) {
-    throw new AuthenticationError('You must be signed in to view this resource.');
-  }
+  requireUserId(context);
 }
 
 /**
@@ -99,6 +99,10 @@ export default function requireAdminDirective(directiveName = 'requireAdmin'): {
             fieldConfig.resolve = async (...resolverArgs): UnknownGraphQLResolverResult => {
               const [, args, context] = resolverArgs;
 
+              /**
+               * Authenticate first so expired tokens surface as
+               * ACCESS_TOKEN_EXPIRED_ERROR before locator checks.
+               */
               requireAuthenticatedUser(context);
 
               if (args.workspaceId) {

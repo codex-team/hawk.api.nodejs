@@ -1,7 +1,8 @@
 import { defaultFieldResolver, GraphQLSchema } from 'graphql';
 import { mapSchema, MapperKind, getDirective } from '@graphql-tools/utils';
 import { ResolverContextBase, UnknownGraphQLResolverResult } from '../types/graphql';
-import { AuthenticationError, ForbiddenError } from 'apollo-server-express';
+import { ForbiddenError } from 'apollo-server-express';
+import { requireUserId } from './checkUser';
 
 /**
  * Throw error from sync function
@@ -10,22 +11,6 @@ import { AuthenticationError, ForbiddenError } from 'apollo-server-express';
  */
 function throwError(error: Error): void {
   throw error;
-}
-
-/**
- * Require an authenticated user id on the request context
- *
- * @param context - request context
- * @returns authenticated user id
- */
-function requireUserId(context: ResolverContextBase): string {
-  const userId = context.user?.id;
-
-  if (!userId) {
-    throw new AuthenticationError('You must be signed in to view this resource.');
-  }
-
-  return userId;
 }
 
 /**
@@ -148,6 +133,14 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
              */
             fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
               const [, args, context] = resolverArgs;
+
+              /**
+               * Authenticate first so expired tokens surface as
+               * ACCESS_TOKEN_EXPIRED_ERROR and anonymous callers as
+               * UNAUTHENTICATED, before locator / membership checks.
+               */
+              requireUserId(context);
+
               const locator = resolveWorkspaceLocator(args);
 
               if (!locator) {

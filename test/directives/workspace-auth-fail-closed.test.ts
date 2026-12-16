@@ -3,6 +3,7 @@ import { graphql } from 'graphql';
 import allowAnonDirective from '../../src/directives/allowAnon';
 import requireUserInWorkspaceDirective from '../../src/directives/requireUserInWorkspace';
 import requireAdminDirective from '../../src/directives/requireAdmin';
+import { errorCodes } from '../../src/errors';
 import type { ResolverContextBase } from '../../src/types/graphql';
 
 const { allowAnonDirectiveTypeDefs, allowAnonDirectiveTransformer } = allowAnonDirective();
@@ -269,5 +270,73 @@ describe('workspace authorization fail-closed', () => {
 
     expect(result.errors).toBeUndefined();
     expect(result.data?.businessOperations).toEqual([]);
+  });
+
+  it('returns ACCESS_TOKEN_EXPIRED_ERROR for expired token on @requireUserInWorkspace project', async () => {
+    const context = contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]);
+
+    context.user = {
+      accessTokenExpired: true,
+    };
+
+    const result = await graphql({
+      schema,
+      source: `query { project(projectId: "${projectId}") { id name } }`,
+      contextValue: context,
+    });
+
+    expect(result.data?.project).toBeNull();
+    expect(result.errors?.[0].extensions?.code).toBe(errorCodes.AUTH_ACCESS_TOKEN_EXPIRED_ERROR);
+  });
+
+  it('returns ACCESS_TOKEN_EXPIRED_ERROR for expired token on @requireAdmin updateProject', async () => {
+    const context = contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]);
+
+    context.user = {
+      accessTokenExpired: true,
+    };
+
+    const result = await graphql({
+      schema,
+      source: `mutation { updateProject(id: "${projectId}", name: "X") { id } }`,
+      contextValue: context,
+    });
+
+    expect(result.data?.updateProject).toBeFalsy();
+    expect(result.errors?.[0].extensions?.code).toBe(errorCodes.AUTH_ACCESS_TOKEN_EXPIRED_ERROR);
+  });
+
+  it('returns UNAUTHENTICATED for anonymous caller on @requireUserInWorkspace without locator', async () => {
+    const context = contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]);
+
+    context.user = {
+      accessTokenExpired: false,
+    };
+
+    const result = await graphql({
+      schema,
+      source: 'query { danglingWorkspaceField(note: "x") { id name } }',
+      contextValue: context,
+    });
+
+    expect(result.data?.danglingWorkspaceField).toBeNull();
+    expect(result.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('returns UNAUTHENTICATED for anonymous caller on @requireAdmin without locator', async () => {
+    const context = contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]);
+
+    context.user = {
+      accessTokenExpired: false,
+    };
+
+    const result = await graphql({
+      schema,
+      source: 'query { danglingAdminField(note: "x") { id name } }',
+      contextValue: context,
+    });
+
+    expect(result.data?.danglingAdminField).toBeNull();
+    expect(result.errors?.[0].extensions?.code).toBe('UNAUTHENTICATED');
   });
 });

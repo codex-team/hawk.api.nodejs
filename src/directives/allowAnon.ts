@@ -1,31 +1,13 @@
 import { defaultFieldResolver, GraphQLSchema } from 'graphql';
 import { mapSchema, MapperKind, getDirective } from '@graphql-tools/utils';
-import { ResolverContextBase, UnknownGraphQLResolverResult } from '../types/graphql';
-import { AccessTokenExpiredError } from '../errors';
-import { AuthenticationError } from 'apollo-server-express';
+import { UnknownGraphQLResolverResult } from '../types/graphql';
+import { checkUser } from './checkUser';
 
 /**
  * Root operation types where authentication decisions apply.
  * Nested object fields inherit access from their parent root field.
  */
 const ROOT_OPERATION_TYPES = new Set(['Query', 'Mutation', 'Subscription']);
-
-/**
- * Authorizes the user or throws an error if the data is incorrect
- *
- * @param context - request context
- */
-function checkUser(context: ResolverContextBase): void {
-  if (context.user && context.user.accessTokenExpired) {
-    throw new AccessTokenExpiredError();
-  }
-
-  if (context.user && !context.user.id) {
-    throw new AuthenticationError(
-      'You must be signed in to view this resource.'
-    );
-  }
-}
 
 /**
  * Defines the @allowAnon directive and default authentication for root fields.
