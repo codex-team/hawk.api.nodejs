@@ -1,4 +1,5 @@
 import { ReceiveTypes } from '@hawk.so/types';
+import HawkCatcher from '@hawk.so/nodejs';
 import { Exchanges, publish } from '../rabbitmq';
 const mongo = require('../mongo');
 const { ObjectId } = require('mongodb');
@@ -346,12 +347,8 @@ module.exports = {
         }, true);
 
         project = await factories.projectsFactory.findById(project._id);
-      } catch (err) {
-        publish(Exchanges.Events, 'project.failed_to_create_default_notifications_rule', JSON.stringify({
-          projectId: project._id.toString(),
-          workspaceId,
-          name,
-        }), { persistent: true });
+      } catch (error) {
+        HawkCatcher.send(error);
       }
 
       /**

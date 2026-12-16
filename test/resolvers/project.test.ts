@@ -1,4 +1,5 @@
 import '../../src/env-test';
+import HawkCatcher from '@hawk.so/nodejs';
 import { publish } from '../../src/rabbitmq';
 import { ObjectId } from 'mongodb';
 import { ProjectDBScheme, ProjectTaskManagerConfig } from '@hawk.so/types';
@@ -17,6 +18,8 @@ jest.mock('../../src/mongo', () => ({
     },
   },
 }));
+
+jest.mock('@hawk.so/nodejs', () => ({ send: jest.fn() }));
 
 jest.mock('../../src/rabbitmq', () => ({
   ...jest.requireActual('../../src/rabbitmq'),
@@ -607,42 +610,23 @@ describe('Project Resolver - createProject', () => {
     };
   }
 
-  it('publishes the rule failure and still completes project creation', async () => {
+  it('reports the rule failure to Hawk and still publishes project.created', async () => {
     const { mockProject, input, createProject } = setupCreateProject();
+    const error = new Error('Rule creation failed');
 
-    mockProject.createNotificationsRule.mockRejectedValueOnce(new Error('Rule creation failed'));
+    mockProject.createNotificationsRule.mockRejectedValueOnce(error);
 
     await expect(createProject()).resolves.toBe(mockProject);
 
-    const events = (publish as jest.Mock).mock.calls.map(([exchange, key, body, options]) => ({
-      exchange,
-      key,
-      payload: JSON.parse(body),
-      options,
-    }));
-    const project = {
+    expect(HawkCatcher.send).toHaveBeenCalledWith(error);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith('events', 'project.created', expect.any(String), { persistent: true });
+    expect(JSON.parse((publish as jest.Mock).mock.calls[0][2])).toEqual({
       projectId: mockProject._id.toString(),
       workspaceId: input.workspaceId,
       name: input.name,
-    };
-
-    expect(events).toEqual([
-      {
-        exchange: 'events',
-        key: 'project.failed_to_create_default_notifications_rule',
-        payload: project,
-        options: { persistent: true },
-      },
-      {
-        exchange: 'events',
-        key: 'project.created',
-        payload: {
-          ...project,
-          workspaceName: 'Test Workspace',
-        },
-        options: { persistent: true },
-      },
-    ]);
+      workspaceName: 'Test Workspace',
+    });
   });
 
   it('should create a timestamp index on the repetitions collection', async () => {
