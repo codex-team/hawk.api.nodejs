@@ -8,6 +8,11 @@ import { EventsFactoryInterface } from '../types';
 import type { Event } from '../types';
 import type { AiStream } from '@hawk.so/types';
 
+export interface AiConversationMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export { SUGGESTION_FALLBACK_MESSAGE };
 
 /**
@@ -68,7 +73,7 @@ export class AskAiService {
   ): Promise<string> {
     const event = await this.getEventOrThrow(eventsFactory, eventId, originalEventId);
 
-    const { prompt, nonce } = buildEventPrompt(event.payload);
+    const { prompt, nonce } = buildEventPrompt(event);
 
     const text = await vercelAIApi.complete({
       system: ctoInstruction + spotlightInstruction(nonce),
@@ -91,17 +96,19 @@ export class AskAiService {
    * @param eventId - event id
    * @param originalEventId - original event id
    * @param signal - aborted when the answer is no longer wanted
+   * @param messages - prior answers and follow-up questions
    * @returns {Promise<AiStream>} - suggestion, as the model writes it
    */
   public async streamSuggestion(
     eventsFactory: EventsFactoryInterface,
     eventId: string,
     originalEventId: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    messages: AiConversationMessage[] = []
   ): Promise<AiStream> {
     const event = await this.getEventOrThrow(eventsFactory, eventId, originalEventId);
 
-    const { prompt, nonce } = buildEventPrompt(event.payload);
+    const { prompt, nonce } = buildEventPrompt(event);
     const abort = new AbortController();
 
     forwardAbort(signal, abort);
@@ -109,6 +116,7 @@ export class AskAiService {
     const stream = vercelAIApi.stream({
       system: ctoInstruction + spotlightInstruction(nonce),
       prompt,
+      messages,
       signal: abort.signal,
     });
 

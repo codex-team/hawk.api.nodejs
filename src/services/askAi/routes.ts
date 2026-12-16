@@ -3,9 +3,55 @@ import express from 'express';
 import { ObjectId } from 'mongodb';
 import { getEventsFactory } from '../../resolvers/helpers/eventsFactory';
 import { checkUserInWorkspaceByProjectId } from '../../directives/requireUserInWorkspace';
-import { askAiService, SUGGESTION_FALLBACK_MESSAGE } from './service';
+import { askAiService, SUGGESTION_FALLBACK_MESSAGE, type AiConversationMessage } from './service';
 import { ForbiddenError } from 'apollo-server-express';
 import type { AiStreamPart } from '@hawk.so/types';
+
+const MAX_MESSAGES = 12;
+const MAX_QUESTION_LENGTH = 8000;
+const MAX_HISTORY_LENGTH = 32000;
+
+/**
+ * Only alternating assistant/user turns ending in a question are accepted.
+ * The oldest turns are dropped to fit the history limit.
+ * @param value - untrusted request body field
+ * @returns validated conversation or null
+ */
+function parseConversation(value: unknown): AiConversationMessage[] | null {
+  if (!Array.isArray(value) || value.length < 2 || value.length > MAX_MESSAGES || value.length % 2 !== 0) {
+    return null;
+  }
+
+  const messages: AiConversationMessage[] = [];
+
+  for (const [index, item] of value.entries()) {
+    const role = index % 2 === 0 ? 'assistant' : 'user';
+    const message = item as Record<string, unknown> | null;
+
+    if (!message || typeof message !== 'object' || message.role !== role ||
+      typeof message.content !== 'string' || !message.content.trim()) {
+      return null;
+    }
+
+    messages.push({
+      role,
+      content: message.content,
+    });
+  }
+
+  if (messages[messages.length - 1].content.length > MAX_QUESTION_LENGTH) {
+    return null;
+  }
+
+  let total = messages.reduce((sum, message) => sum + message.content.length, 0);
+
+  while (total > MAX_HISTORY_LENGTH && messages.length > 2) {
+    total -= messages[0].content.length + messages[1].content.length;
+    messages.splice(0, 2);
+  }
+
+  return total > MAX_HISTORY_LENGTH ? null : messages;
+}
 
 /**
  * Verify the requesting user is a member of the project's workspace.
@@ -70,14 +116,20 @@ export function createAiStreamRouter(): express.Router {
    * GET /integration/ai/stream?projectId=<projectId>&eventId=<eventId>&originalEventId=<originalEventId>
    * Stream an AI suggestion for the event
    */
-  router.get('/stream', async (req, res, next) => {
+  /**
+   * Handle both initial and follow-up streams.
+   * @param req - request
+   * @param res - response
+   * @param next - Express error handler
+   */
+  const handleStream: express.RequestHandler = async (req, res, next) => {
     const abort = new AbortController();
 
     /** Abort response generation when connection is closed */
     res.on('close', () => abort.abort());
 
     try {
-      const { projectId, eventId, originalEventId } = req.query;
+      const { projectId, eventId, originalEventId } = req.method === 'POST' ? (req.body ?? {}) : req.query;
 
       const authResult = await authorizeProjectAccess(req, res, projectId);
 
@@ -97,12 +149,20 @@ export function createAiStreamRouter(): express.Router {
         return;
       }
 
+      const messages = req.method === 'POST' ? parseConversation(req.body?.messages) : [];
+
+      if (!messages) {
+        res.status(400).json({ error: 'Invalid conversation history' });
+
+        return;
+      }
+
       const eventsFactory = getEventsFactory(req.context, authResult.projectId);
 
       let stream;
 
       try {
-        stream = await askAiService.streamSuggestion(eventsFactory, eventId, originalEventId, abort.signal);
+        stream = await askAiService.streamSuggestion(eventsFactory, eventId, originalEventId, abort.signal, messages);
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'Event not found') {
           throw error;
@@ -150,7 +210,10 @@ export function createAiStreamRouter(): express.Router {
 
       next(error);
     }
-  });
+  };
+
+  router.get('/stream', handleStream);
+  router.post('/stream', handleStream);
 
   return router;
 }
