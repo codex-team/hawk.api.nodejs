@@ -396,7 +396,7 @@ export default gql`
       Workspace image
       """
       image: Upload @uploadImage
-    ): Boolean! @requireAdmin
+    ): Boolean! @requireAdmin(workspaceArg: "workspaceId")
 
     """
     Join to workspace by invite link with hash
@@ -443,7 +443,7 @@ export default gql`
       Permissions state (true to grant, false to withdraw)
       """
       state: Boolean = true
-    ): Boolean! @requireAdmin
+    ): Boolean! @requireAdmin(workspaceArg: "workspaceId")
 
     """
     Remove member from workspace
@@ -464,7 +464,7 @@ export default gql`
       Email of user to remove
       """
       userEmail: String
-    ): Boolean! @requireAdmin
+    ): Boolean! @requireAdmin(workspaceArg: "workspaceId")
 
     """
     Mutation in order to leave workspace
@@ -483,6 +483,6 @@ export default gql`
     updateWorkspaceSso(
       workspaceId: ID!
       config: WorkspaceSsoConfigInput!
-    ): Boolean! @requireAdmin
+    ): Boolean! @requireAdmin(workspaceArg: "workspaceId")
   }
 `;

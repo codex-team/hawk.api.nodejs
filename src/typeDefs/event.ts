@@ -537,21 +537,21 @@ type EventsMutations {
   """
   updateAssignee(
     input: UpdateAssigneeInput!
-  ): UpdateAssigneeResponse!  @requireUserInWorkspace
+  ): UpdateAssigneeResponse!  @requireUserInWorkspace(projectArg: "input.projectId")
 
   """
   Remove an assignee from the selected event
   """
   removeAssignee(
     input: RemoveAssigneeInput!
-  ): RemoveAssigneeResponse!  @requireUserInWorkspace
+  ): RemoveAssigneeResponse!  @requireUserInWorkspace(projectArg: "input.projectId")
 
   """
   Bulk set/clear assignee on many original events
   """
   bulkUpdateAssignee(
     input: BulkUpdateAssigneeInput!
-  ): BulkUpdateAssigneeResponse! @requireUserInWorkspace
+  ): BulkUpdateAssigneeResponse! @requireUserInWorkspace(projectArg: "input.projectId")
 }
 
 extend type Mutation {
@@ -568,7 +568,7 @@ extend type Mutation {
     ID of the event to visit
     """
     eventId: ID!
-  ): Boolean!
+  ): Boolean! @requireUserInWorkspace(projectArg: "projectId")
 
   """
   Mark many original events as visited for current user
@@ -583,7 +583,7 @@ extend type Mutation {
     Original event ids
     """
     eventIds: [ID!]!
-  ): BulkVisitEventsResponse! @requireUserInWorkspace
+  ): BulkVisitEventsResponse! @requireUserInWorkspace(projectArg: "projectId")
 
   """
   Mutation sets or unsets passed mark to event
@@ -603,7 +603,7 @@ extend type Mutation {
     Mark to set
     """
     mark: EventMark!
-  ): Boolean!
+  ): Boolean! @requireUserInWorkspace(projectArg: "project")
 
   """
   Set or clear one mark on many original events at once (resolved, ignored or starred).
@@ -628,7 +628,7 @@ extend type Mutation {
     True - set mark, false - remove mark
     """
     enabled: Boolean!
-  ): BulkSetEventMarksResponse! @requireUserInWorkspace
+  ): BulkSetEventMarksResponse! @requireUserInWorkspace(projectArg: "projectId")
 
   """
   Remove event and all related data (repetitions, daily events)
@@ -643,7 +643,7 @@ extend type Mutation {
     ID of the event to remove
     """
     eventId: ID!
-  ): Boolean! @requireAdmin
+  ): Boolean! @requireAdmin(projectArg: "projectId")
 
   """
   Namespace that contains only mutations related to the events
