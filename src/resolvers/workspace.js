@@ -309,10 +309,27 @@ module.exports = {
      * @param {ContextFactories} factories - factories for working with models
      * @return {Promise<boolean>} - true if operation is successful
      */
-    async grantAdmin(_obj, { workspaceId, userId, state }, { user, factories }) {
+    async grantAdmin(_obj, { workspaceId, userId, state = true }, { user, factories }) {
       const workspace = await factories.workspacesFactory.findById(workspaceId);
+      const changed = await workspace.grantAdmin(userId, state);
 
-      await workspace.grantAdmin(userId, state);
+      if (changed) {
+        const member = await factories.usersFactory.findById(userId).catch(error => {
+          HawkCatcher.send(error);
+
+          return null;
+        });
+
+        publish(Exchanges.Events, 'workspace.member_role_changed', JSON.stringify({
+          workspaceId,
+          workspaceName: workspace.name,
+          userId,
+          member: member && (member.email || member.name),
+          changedBy: user.id,
+          oldRole: state ? 'member' : 'admin',
+          newRole: state ? 'admin' : 'member',
+        }));
+      }
 
       return true;
     },

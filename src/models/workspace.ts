@@ -184,9 +184,10 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
    *
    * @param memberId - id of member to grant permissions
    * @param state - state of permissions
+   * @returns Whether the member's role changed
    */
-  public async grantAdmin(memberId: string, state = true): Promise<void> {
-    await this.teamCollection.updateOne(
+  public async grantAdmin(memberId: string, state = true): Promise<boolean> {
+    const result = await this.teamCollection.updateOne(
       {
         userId: new ObjectId(memberId),
       },
@@ -194,6 +195,8 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
         $set: { isAdmin: state },
       }
     );
+
+    return result.modifiedCount === 1;
   }
 
   /**
