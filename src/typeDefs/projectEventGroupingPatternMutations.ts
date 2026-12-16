@@ -58,7 +58,7 @@ export default gql`
     createProjectEventGroupingPattern(
       "Data for creating"
       input: CreateProjectEventGroupingPatternInput!
-    ): ProjectEventGroupingPattern @requireAdmin
+    ): ProjectEventGroupingPattern @requireAdmin(projectArg: "input.projectId")
 
     """
     Updates existing event grouping pattern
@@ -66,7 +66,7 @@ export default gql`
     updateProjectEventGroupingPattern(
       "Data for updating"
       input: UpdateProjectEventGroupingPatternInput!
-    ): ProjectEventGroupingPattern @requireAdmin
+    ): ProjectEventGroupingPattern @requireAdmin(projectArg: "input.projectId")
 
     """
     Removes notifications rule from project
@@ -74,6 +74,6 @@ export default gql`
     removeProjectEventGroupingPattern(
       "Data for deleting"
       input: RemoveProjectEventGroupingPatternInput!
-    ): ProjectEventGroupingPattern @requireAdmin
+    ): ProjectEventGroupingPattern @requireAdmin(projectArg: "input.projectId")
   }
 `;

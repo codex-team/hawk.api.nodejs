@@ -1,26 +1,23 @@
 import { defaultFieldResolver, GraphQLSchema } from 'graphql';
 import { mapSchema, MapperKind, getDirective } from '@graphql-tools/utils';
-import { ResolverContextBase, UnknownGraphQLResolverResult } from '../types/graphql';
-import { AccessTokenExpiredError } from '../errors';
-import { AuthenticationError } from 'apollo-server-express';
+import { UnknownGraphQLResolverResult } from '../types/graphql';
+import { checkUser } from './checkUser';
 
 /**
- * Authorizes the user or throws an error if the data is incorrect
- * @param context - request context
+ * Defines the @allowAnon directive and default authentication for root fields.
+ *
+ * Authentication is decided per root field: @allowAnon fields stay public,
+ * every other Query/Mutation/Subscription field requires a signed-in user.
+ * Nested fields are not wrapped so an anonymous-allowed root field cannot
+ * unlock sibling protected root fields via shared request context.
+ * Applying @allowAnon to a non-root field fails at schema build time.
+ *
+ * @param directiveName - directive name to use in the schema
  */
-function checkUser(context: ResolverContextBase): void {
-  if (context.user && context.user.accessTokenExpired) {
-    throw new AccessTokenExpiredError();
-  }
-
-  if (context.user && !context.user.id) {
-    throw new AuthenticationError(
-      'You must be signed in to view this resource.'
-    );
-  }
-}
-
-export default function allowAnonDirective(directiveName = 'allowAnon') {
+export default function allowAnonDirective(directiveName = 'allowAnon'): {
+  allowAnonDirectiveTypeDefs: string;
+  allowAnonDirectiveTransformer: (schema: GraphQLSchema) => GraphQLSchema;
+} {
   return {
     allowAnonDirectiveTypeDefs: `
     """
@@ -30,23 +27,14 @@ export default function allowAnonDirective(directiveName = 'allowAnon') {
     `,
     allowAnonDirectiveTransformer: (schema: GraphQLSchema) =>
       mapSchema(schema, {
-        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName) => {
-          const allowAnonDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
+        /**
+         * Gate Query / Mutation / Subscription fields from the schema's own
+         * root types (via MapperKind.ROOT_FIELD).
+         */
+        [MapperKind.ROOT_FIELD]: (fieldConfig) => {
+          const allowAnon = getDirective(schema, fieldConfig, directiveName)?.[0];
 
-          if (allowAnonDirective) {
-            /** Append flag isAnonAllowed to request context */
-            const {
-              resolve = defaultFieldResolver,
-            } = fieldConfig;
-
-            fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
-              const [, , context] = resolverArgs;
-
-              context.isAnonAllowed = true;
-
-              return resolve.apply(this, resolverArgs);
-            };
-
+          if (allowAnon) {
             return fieldConfig;
           }
 
@@ -57,12 +45,26 @@ export default function allowAnonDirective(directiveName = 'allowAnon') {
           fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
             const [, , context] = resolverArgs;
 
-            if (!context.isAnonAllowed) {
-              checkUser(context);
-            }
+            checkUser(context);
 
             return resolve.apply(this, resolverArgs);
           };
+
+          return fieldConfig;
+        },
+        /**
+         * Non-root object fields: reject misplaced @allowAnon instead of
+         * silently ignoring it. Root fields are handled by ROOT_FIELD above
+         * (more specific mapper wins in @graphql-tools/utils).
+         */
+        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName, typeName) => {
+          const allowAnon = getDirective(schema, fieldConfig, directiveName)?.[0];
+
+          if (allowAnon) {
+            throw new Error(
+              `@${directiveName} can only be applied to root operation fields, got ${typeName}.${fieldName}`
+            );
+          }
 
           return fieldConfig;
         },
