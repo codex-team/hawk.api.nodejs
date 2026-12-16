@@ -11,6 +11,7 @@ let connection: AmqpConnectionManager;
  * Rabbitmq exchanges
  */
 export enum Exchanges {
+  Events = 'events',
   Errors = 'errors',
   Notify = 'notify',
   Stash = 'stash',
@@ -23,6 +24,7 @@ export enum Exchanges {
  * Rabbitmq queues
  */
 export enum Queues {
+  EventBus = 'eventbus',
   Merchant = 'merchant/initialized',
   Email = 'sender/email',
   Telegram = 'notify/telegram',

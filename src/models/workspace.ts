@@ -184,9 +184,10 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
    *
    * @param memberId - id of member to grant permissions
    * @param state - state of permissions
+   * @returns Whether the member's role changed
    */
-  public async grantAdmin(memberId: string, state = true): Promise<void> {
-    await this.teamCollection.updateOne(
+  public async grantAdmin(memberId: string, state = true): Promise<boolean> {
+    const result = await this.teamCollection.updateOne(
       {
         userId: new ObjectId(memberId),
       },
@@ -194,18 +195,24 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
         $set: { isAdmin: state },
       }
     );
+
+    return result.modifiedCount === 1;
   }
 
   /**
    * Remove member from workspace
    *
    * @param member - member to remove
+   * @returns Whether a confirmed member was removed
    */
-  public async removeMember(member: UserModel): Promise<void> {
-    await this.teamCollection.deleteOne({
+  public async removeMember(member: UserModel): Promise<boolean> {
+    const result = await this.teamCollection.deleteOne({
       userId: new ObjectId(member._id),
     });
+
     await member.removeWorkspace(this._id.toString());
+
+    return result.deletedCount === 1;
   }
 
   /**
@@ -245,8 +252,9 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
    * Confirm membership of user
    *
    * @param member - member for whom confirm membership
+   * @returns Whether a pending invitation was confirmed
    */
-  public async confirmMembership(member: UserModel): Promise<void> {
+  public async confirmMembership(member: UserModel): Promise<boolean> {
     /**
      * Check if user is already a member of workspace or not.
      */
@@ -262,7 +270,7 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
      * If user is not member of workspace
      * then edit team collection.
      */
-    await this.teamCollection.updateOne(
+    const result = await this.teamCollection.updateOne(
       {
         userEmail: member.email,
       },
@@ -273,6 +281,8 @@ export default class WorkspaceModel extends AbstractModel<WorkspaceDBScheme> imp
         },
       }
     );
+
+    return result.modifiedCount === 1;
   }
 
   /**
