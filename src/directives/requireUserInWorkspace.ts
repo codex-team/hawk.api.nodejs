@@ -72,6 +72,52 @@ export async function checkUserInWorkspaceByProjectId(context: ResolverContextBa
 }
 
 /**
+ * Resolve workspace or project id from field args.
+ * Supports the argument shapes used by @requireUserInWorkspace fields.
+ *
+ * @param args - GraphQL field arguments
+ * @returns locator describing how to authorize, or null when none is present
+ */
+function resolveWorkspaceLocator(args: {
+  workspaceId?: string;
+  projectId?: string;
+  input?: {
+    workspaceId?: string;
+    projectId?: string;
+  };
+}): { kind: 'workspace'; id: string } | { kind: 'project'; id: string } | null {
+  if (args.workspaceId) {
+    return {
+      kind: 'workspace',
+      id: args.workspaceId,
+    };
+  }
+
+  if (args.projectId) {
+    return {
+      kind: 'project',
+      id: args.projectId,
+    };
+  }
+
+  if (args.input?.projectId) {
+    return {
+      kind: 'project',
+      id: args.input.projectId,
+    };
+  }
+
+  if (args.input?.workspaceId) {
+    return {
+      kind: 'workspace',
+      id: args.input.workspaceId,
+    };
+  }
+
+  return null;
+}
+
+/**
  * Defines directive for checking user in workspace
  *
  * @param directiveName - directive name to use in the schema
@@ -90,9 +136,9 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
     requireUserInWorkspaceDirectiveTransformer: (schema: GraphQLSchema) =>
       mapSchema(schema, {
         [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName) => {
-          const requireUserInWorkspaceDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
+          const hasDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
 
-          if (requireUserInWorkspaceDirective) {
+          if (hasDirective) {
             const { resolve = defaultFieldResolver } = fieldConfig;
 
             /**
@@ -102,21 +148,22 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
              */
             fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
               const [, args, context] = resolverArgs;
+              const locator = resolveWorkspaceLocator(args);
 
-              if (args.workspaceId) {
-                await checkUserInWorkspaceByWorkspaceId(context, args.workspaceId);
-              } else if (args.projectId) {
-                await checkUserInWorkspaceByProjectId(context, args.projectId);
-              } else if (args.input?.projectId) {
-                await checkUserInWorkspaceByProjectId(context, args.input.projectId);
-              } else if (args.input?.workspaceId) {
-                await checkUserInWorkspaceByWorkspaceId(context, args.input.workspaceId);
-              } else {
+              if (!locator) {
                 /**
-                 * Still require authentication even when workspace/project args
-                 * are missing — membership cannot be verified otherwise.
+                 * Fail closed: never skip membership when the workspace cannot
+                 * be determined from the field arguments.
                  */
-                requireUserId(context);
+                throw new ForbiddenError(
+                  `Cannot authorize field "${fieldName}": workspace or project id is required`
+                );
+              }
+
+              if (locator.kind === 'workspace') {
+                await checkUserInWorkspaceByWorkspaceId(context, locator.id);
+              } else {
+                await checkUserInWorkspaceByProjectId(context, locator.id);
               }
 
               return resolve.apply(this, resolverArgs);

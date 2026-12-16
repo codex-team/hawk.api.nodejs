@@ -64,8 +64,16 @@ async function checkByProjectId(context: ResolverContextWithUser, projectId: str
  * 3) args.projectId
  * 4) args.input.projectId
  * 5) args.id (treated as project id)
+ * 6) args.ids (workspace ids array; each entry is checked)
+ *
+ * If none of these are present, authorization fails closed.
+ *
+ * @param directiveName - directive name to use in the schema
  */
-export default function requireAdminDirective(directiveName = 'requireAdmin') {
+export default function requireAdminDirective(directiveName = 'requireAdmin'): {
+  requireAdminDirectiveTypeDefs: string;
+  requireAdminDirectiveTransformer: (schema: GraphQLSchema) => GraphQLSchema;
+} {
   return {
     requireAdminDirectiveTypeDefs: `
     """
@@ -76,15 +84,16 @@ export default function requireAdminDirective(directiveName = 'requireAdmin') {
     requireAdminDirectiveTransformer: (schema: GraphQLSchema) =>
       mapSchema(schema, {
         [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName) => {
-          const requireAdminDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
+          const hasDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
 
-          if (requireAdminDirective) {
+          if (hasDirective) {
             const {
               resolve = defaultFieldResolver,
             } = fieldConfig;
 
             /**
              * New field resolver
+             *
              * @param resolverArgs - default GraphQL resolver args
              */
             fieldConfig.resolve = async (...resolverArgs): UnknownGraphQLResolverResult => {
@@ -105,6 +114,19 @@ export default function requireAdminDirective(directiveName = 'requireAdmin') {
                  * Several project mutations pass the project id as `id`
                  */
                 await checkByProjectId(context, args.id);
+              } else if (Array.isArray(args.ids)) {
+                /**
+                 * Queries like businessOperations(ids: [ID!]) authorize each
+                 * requested workspace. An empty list authorizes nothing and
+                 * returns no foreign data.
+                 */
+                for (const workspaceId of args.ids) {
+                  await checkByWorkspaceId(context, workspaceId);
+                }
+              } else {
+                throw new ForbiddenError(
+                  `Cannot authorize field "${fieldName}": workspace or project id is required`
+                );
               }
 
               return resolve(...resolverArgs);
