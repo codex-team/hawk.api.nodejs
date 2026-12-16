@@ -1,11 +1,23 @@
 import { defaultFieldResolver, GraphQLSchema } from 'graphql';
 import { mapSchema, MapperKind, getDirective } from '@graphql-tools/utils';
-import { ResolverContextWithUser, UnknownGraphQLResolverResult } from '../types/graphql';
-import { ForbiddenError, UserInputError } from 'apollo-server-express';
+import { ResolverContextBase, ResolverContextWithUser, UnknownGraphQLResolverResult } from '../types/graphql';
+import { AuthenticationError, ForbiddenError, UserInputError } from 'apollo-server-express';
 import WorkspaceModel from '../models/workspace';
 
 /**
+ * Require an authenticated user before admin checks
+ *
+ * @param context - resolver context
+ */
+function requireAuthenticatedUser(context: ResolverContextBase): asserts context is ResolverContextWithUser {
+  if (!context.user?.id) {
+    throw new AuthenticationError('You must be signed in to view this resource.');
+  }
+}
+
+/**
  * Check is user admin via workspace id
+ *
  * @param context - resolver context
  * @param workspaceId - workspace id to check
  */
@@ -29,6 +41,7 @@ async function checkByWorkspaceId(context: ResolverContextWithUser, workspaceId:
 
 /**
  * Check is user admin via project id
+ *
  * @param context - resolver context
  * @param projectId - project id to check
  */
@@ -50,6 +63,7 @@ async function checkByProjectId(context: ResolverContextWithUser, projectId: str
  * 2) args.input.workspaceId
  * 3) args.projectId
  * 4) args.input.projectId
+ * 5) args.id (treated as project id)
  */
 export default function requireAdminDirective(directiveName = 'requireAdmin') {
   return {
@@ -76,12 +90,21 @@ export default function requireAdminDirective(directiveName = 'requireAdmin') {
             fieldConfig.resolve = async (...resolverArgs): UnknownGraphQLResolverResult => {
               const [, args, context] = resolverArgs;
 
+              requireAuthenticatedUser(context);
+
               if (args.workspaceId) {
                 await checkByWorkspaceId(context, args.workspaceId);
-              }
-
-              if (args.input?.projectId) {
+              } else if (args.input?.workspaceId) {
+                await checkByWorkspaceId(context, args.input.workspaceId);
+              } else if (args.projectId) {
+                await checkByProjectId(context, args.projectId);
+              } else if (args.input?.projectId) {
                 await checkByProjectId(context, args.input.projectId);
+              } else if (args.id) {
+                /**
+                 * Several project mutations pass the project id as `id`
+                 */
+                await checkByProjectId(context, args.id);
               }
 
               return resolve(...resolverArgs);

@@ -5,7 +5,14 @@ import { AccessTokenExpiredError } from '../errors';
 import { AuthenticationError } from 'apollo-server-express';
 
 /**
+ * Root operation types where authentication decisions apply.
+ * Nested object fields inherit access from their parent root field.
+ */
+const ROOT_OPERATION_TYPES = new Set(['Query', 'Mutation', 'Subscription']);
+
+/**
  * Authorizes the user or throws an error if the data is incorrect
+ *
  * @param context - request context
  */
 function checkUser(context: ResolverContextBase): void {
@@ -20,7 +27,20 @@ function checkUser(context: ResolverContextBase): void {
   }
 }
 
-export default function allowAnonDirective(directiveName = 'allowAnon') {
+/**
+ * Defines the @allowAnon directive and default authentication for root fields.
+ *
+ * Authentication is decided per root field: @allowAnon fields stay public,
+ * every other Query/Mutation/Subscription field requires a signed-in user.
+ * Nested fields are not wrapped so an anonymous-allowed root field cannot
+ * unlock sibling protected root fields via shared request context.
+ *
+ * @param directiveName - directive name to use in the schema
+ */
+export default function allowAnonDirective(directiveName = 'allowAnon'): {
+  allowAnonDirectiveTypeDefs: string;
+  allowAnonDirectiveTransformer: (schema: GraphQLSchema) => GraphQLSchema;
+} {
   return {
     allowAnonDirectiveTypeDefs: `
     """
@@ -30,23 +50,18 @@ export default function allowAnonDirective(directiveName = 'allowAnon') {
     `,
     allowAnonDirectiveTransformer: (schema: GraphQLSchema) =>
       mapSchema(schema, {
-        [MapperKind.OBJECT_FIELD]: (fieldConfig, fieldName) => {
-          const allowAnonDirective = getDirective(schema, fieldConfig, directiveName)?.[0];
+        [MapperKind.OBJECT_FIELD]: (fieldConfig, _fieldName, typeName) => {
+          /**
+           * Only gate root operation fields. Nested fields rely on the parent
+           * root field having already been authorized.
+           */
+          if (!ROOT_OPERATION_TYPES.has(typeName)) {
+            return fieldConfig;
+          }
 
-          if (allowAnonDirective) {
-            /** Append flag isAnonAllowed to request context */
-            const {
-              resolve = defaultFieldResolver,
-            } = fieldConfig;
+          const allowAnon = getDirective(schema, fieldConfig, directiveName)?.[0];
 
-            fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
-              const [, , context] = resolverArgs;
-
-              context.isAnonAllowed = true;
-
-              return resolve.apply(this, resolverArgs);
-            };
-
+          if (allowAnon) {
             return fieldConfig;
           }
 
@@ -57,9 +72,7 @@ export default function allowAnonDirective(directiveName = 'allowAnon') {
           fieldConfig.resolve = async function (...resolverArgs): UnknownGraphQLResolverResult {
             const [, , context] = resolverArgs;
 
-            if (!context.isAnonAllowed) {
-              checkUser(context);
-            }
+            checkUser(context);
 
             return resolve.apply(this, resolverArgs);
           };
