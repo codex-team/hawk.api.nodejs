@@ -1,15 +1,13 @@
 import WorkspaceModel from '../models/workspace';
 import PlanModel from '../models/plan';
-import * as telegram from '../utils/telegram';
+import { Exchanges, publish } from '../rabbitmq';
 import HawkCatcher from '@hawk.so/nodejs';
-import escapeHTML from 'escape-html';
 import { emailNotification, TaskPriorities } from '../utils/emailNotifications';
 import { SenderWorkerTaskType } from '../types/userNotifications';
 import ProjectToWorkspace from '../models/projectToWorkspace';
 import Validator from '../utils/validator';
 import { dateFromObjectId } from '../utils/dates';
 import cloudPaymentsApi from '../utils/cloudPaymentsApi';
-import { publish } from '../rabbitmq';
 
 const { ApolloError, UserInputError, ForbiddenError } = require('apollo-server-express');
 const crypto = require('crypto');
@@ -102,9 +100,14 @@ module.exports = {
 
         const ownerModel = await factories.usersFactory.findById(user.id);
 
-        telegram.sendMessage(`🌌 Workspace "${name}" was created`);
+        const workspace = await factories.workspacesFactory.create(options, ownerModel);
 
-        return await factories.workspacesFactory.create(options, ownerModel);
+        publish(Exchanges.Events, 'workspace.created', JSON.stringify({
+          workspaceId: workspace._id.toString(),
+          name,
+        }), { persistent: true });
+
+        return workspace;
       } catch (err) {
         console.log('\nლ(´ڡ`ლ) Error [resolvers:workspace:createWorkspace]: \n\n', err, '\n\n');
         throw new ApolloError('Something went wrong');
@@ -195,7 +198,12 @@ module.exports = {
       await workspace.addMember(currentUser._id.toString());
       await currentUser.addWorkspace(workspace._id.toString());
 
-      telegram.sendMessage(`🤝 User "${currentUser.email || currentUser.name}" joined to "${workspace.name}"`);
+      publish(Exchanges.Events, 'workspace.member_joined', JSON.stringify({
+        workspaceId: workspace._id.toString(),
+        workspaceName: workspace.name,
+        userId: user.id,
+        member: currentUser.email || currentUser.name,
+      }), { persistent: true });
 
       return {
         recordId: workspace._id.toString(),
@@ -227,8 +235,18 @@ module.exports = {
         throw new ApolloError('The link is broken');
       }
 
-      await workspace.confirmMembership(currentUser);
+      const joined = await workspace.confirmMembership(currentUser);
+
       await currentUser.addWorkspace(workspaceId);
+
+      if (joined) {
+        publish(Exchanges.Events, 'workspace.member_joined', JSON.stringify({
+          workspaceId,
+          workspaceName: workspace.name,
+          userId: user.id,
+          member: currentUser.email || currentUser.name,
+        }), { persistent: true });
+      }
 
       return {
         recordId: workspace._id.toString(),
@@ -291,10 +309,27 @@ module.exports = {
      * @param {ContextFactories} factories - factories for working with models
      * @return {Promise<boolean>} - true if operation is successful
      */
-    async grantAdmin(_obj, { workspaceId, userId, state }, { user, factories }) {
+    async grantAdmin(_obj, { workspaceId, userId, state = true }, { user, factories }) {
       const workspace = await factories.workspacesFactory.findById(workspaceId);
+      const changed = await workspace.grantAdmin(userId, state);
 
-      await workspace.grantAdmin(userId, state);
+      if (changed) {
+        const member = await factories.usersFactory.findById(userId).catch(error => {
+          HawkCatcher.send(error);
+
+          return null;
+        });
+
+        publish(Exchanges.Events, 'workspace.member_role_changed', JSON.stringify({
+          workspaceId,
+          workspaceName: workspace.name,
+          userId,
+          member: member && (member.email || member.name),
+          changedBy: user.id,
+          oldRole: state ? 'member' : 'admin',
+          newRole: state ? 'admin' : 'member',
+        }), { persistent: true });
+      }
 
       return true;
     },
@@ -317,7 +352,17 @@ module.exports = {
       if (userId) {
         const userModel = await factories.usersFactory.findById(userId);
 
-        await workspace.removeMember(userModel);
+        const removed = await workspace.removeMember(userModel);
+
+        if (removed) {
+          publish(Exchanges.Events, 'workspace.member_removed', JSON.stringify({
+            workspaceId,
+            workspaceName: workspace.name,
+            userId,
+            member: userModel.email || userModel.name,
+            removedBy: user.id,
+          }), { persistent: true });
+        }
       } else {
         await workspace.removeMemberByEmail(userEmail);
       }
@@ -353,7 +398,17 @@ module.exports = {
           throw new ForbiddenError('You can\'t leave this workspace because you are the last admin');
         }
       }
-      await workspaceModel.removeMember(userModel);
+
+      const removed = await workspaceModel.removeMember(userModel);
+
+      if (removed) {
+        publish(Exchanges.Events, 'workspace.member_left', JSON.stringify({
+          workspaceId,
+          workspaceName: workspaceModel.name,
+          userId: user.id,
+          member: userModel.email || userModel.name,
+        }), { persistent: true });
+      }
 
       return true;
     },
@@ -462,12 +517,19 @@ module.exports = {
         throw new ApolloError('An error occurred while changing the plan');
       }
 
-      // Send a message of a succesfully plan changed to the telegram bot
-      const message = `🤑 <b>${escapeHTML(userModel.name || userModel.email)}</b> changed plan of «<b>${escapeHTML(workspaceModel.name)}</b>» workspace
-
-⭕️ <i>${oldPlanModel.name} $${oldPlanModel.monthlyCharge}</i> → ✅ <b>${defaultPlan.name} $${defaultPlan.monthlyCharge}</b> `;
-
-      telegram.sendMessage(message);
+      publish(Exchanges.Events, 'workspace.plan_changed', JSON.stringify({
+        workspaceId,
+        workspaceName: workspaceModel.name,
+        actor: userModel.name || userModel.email,
+        oldPlan: {
+          name: oldPlanModel.name,
+          monthlyCharge: oldPlanModel.monthlyCharge,
+        },
+        newPlan: {
+          name: defaultPlan.name,
+          monthlyCharge: defaultPlan.monthlyCharge,
+        },
+      }), { persistent: true });
 
       /**
        * Unblock workspace in limiter

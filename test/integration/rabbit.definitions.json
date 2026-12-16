@@ -58,6 +58,13 @@
   ],
   "queues": [
     {
+      "name": "eventbus",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
       "name": "errors/golang",
       "vhost": "/",
       "durable": true,
@@ -235,6 +242,15 @@
   ],
   "exchanges": [
     {
+      "name": "events",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
       "name": "errors",
       "vhost": "/",
       "type": "direct",
@@ -272,6 +288,14 @@
     }
   ],
   "bindings": [
+    {
+      "source": "events",
+      "vhost": "/",
+      "destination": "eventbus",
+      "destination_type": "queue",
+      "routing_key": "#",
+      "arguments": {}
+    },
     {
       "source": "errors",
       "vhost": "/",

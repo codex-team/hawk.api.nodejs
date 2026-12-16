@@ -1,12 +1,15 @@
 import '../../src/env-test';
+import HawkCatcher from '@hawk.so/nodejs';
+import { publish } from '../../src/rabbitmq';
 import { ObjectId } from 'mongodb';
 import { ProjectDBScheme, ProjectTaskManagerConfig } from '@hawk.so/types';
 import { ResolverContextWithUser } from '../../src/types/graphql';
 import { ApolloError, UserInputError } from 'apollo-server-express';
+import { deleteInstallationMock, GitHubService } from '../__mocks__/github-service';
+// @ts-expect-error - CommonJS module, TypeScript can't infer types properly
+import projectResolverModule from '../../src/resolvers/project';
 
 jest.mock('../../src/integrations/github/service', () => require('../__mocks__/github-service'));
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-import { deleteInstallationMock, GitHubService } from '../__mocks__/github-service';
 
 jest.mock('../../src/mongo', () => ({
   databases: {
@@ -16,12 +19,12 @@ jest.mock('../../src/mongo', () => ({
   },
 }));
 
-jest.mock('../../src/utils/telegram', () => ({
-  sendMessage: jest.fn(),
-}));
+jest.mock('@hawk.so/nodejs', () => ({ send: jest.fn() }));
 
-// @ts-expect-error - CommonJS module, TypeScript can't infer types properly
-import projectResolverModule from '../../src/resolvers/project';
+jest.mock('../../src/rabbitmq', () => ({
+  ...jest.requireActual('../../src/rabbitmq'),
+  publish: jest.fn().mockResolvedValue(undefined),
+}));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const mongoMock = require('../../src/mongo');
@@ -540,7 +543,7 @@ describe('Project Resolver - createProject', () => {
     jest.clearAllMocks();
   });
 
-  it('should create a timestamp index on the repetitions collection', async () => {
+  function setupCreateProject() {
     const projectId = new ObjectId();
 
     const eventsCollectionMock = { createIndex: jest.fn().mockResolvedValue(undefined) };
@@ -571,7 +574,10 @@ describe('Project Resolver - createProject', () => {
     };
 
     const mockWorkspacesFactory = {
-      findById: jest.fn().mockResolvedValue({ _id: new ObjectId(), name: 'Test Workspace' }),
+      findById: jest.fn().mockResolvedValue({
+        _id: new ObjectId(),
+        name: 'Test Workspace',
+      }),
     };
 
     const mockUsersFactory = {
@@ -590,14 +596,49 @@ describe('Project Resolver - createProject', () => {
       },
     };
 
-    await projectResolver.Mutation.createProject(
-      {},
-      { workspaceId: new ObjectId().toString(), name: 'Test Project', image: '' },
-      context
-    );
+    const input = {
+      workspaceId: new ObjectId().toString(),
+      name: 'Test Project',
+      image: '',
+    };
+
+    return {
+      mockProject,
+      repetitionsCollectionMock,
+      input,
+      createProject: () => projectResolver.Mutation.createProject({}, input, context),
+    };
+  }
+
+  it('reports the rule failure to Hawk and still publishes project.created', async () => {
+    const { mockProject, input, createProject } = setupCreateProject();
+    const error = new Error('Rule creation failed');
+
+    mockProject.createNotificationsRule.mockRejectedValueOnce(error);
+
+    await expect(createProject()).resolves.toBe(mockProject);
+
+    expect(HawkCatcher.send).toHaveBeenCalledWith(error);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith('events', 'project.created', expect.any(String), { persistent: true });
+    expect(JSON.parse((publish as jest.Mock).mock.calls[0][2])).toEqual({
+      projectId: mockProject._id.toString(),
+      workspaceId: input.workspaceId,
+      name: input.name,
+      workspaceName: 'Test Workspace',
+    });
+  });
+
+  it('should create a timestamp index on the repetitions collection', async () => {
+    const { createProject, repetitionsCollectionMock } = setupCreateProject();
+
+    await createProject();
 
     expect(repetitionsCollectionMock.createIndex).toHaveBeenCalledWith(
-      { groupHash: 1, _id: -1 },
+      {
+        groupHash: 1,
+        _id: -1,
+      },
       { name: 'groupHashAndId' }
     );
 
@@ -607,13 +648,19 @@ describe('Project Resolver - createProject', () => {
     );
 
     expect(repetitionsCollectionMock.createIndex).toHaveBeenCalledWith(
-      { groupHash: 1, release: 1 },
+      {
+        groupHash: 1,
+        release: 1,
+      },
       { name: 'groupHashAndRelease' }
     );
 
     expect(repetitionsCollectionMock.createIndex).toHaveBeenCalledWith(
       { timestamp: 1 },
-      { name: 'timestamp', sparse: true }
+      {
+        name: 'timestamp',
+        sparse: true,
+      }
     );
   });
 });
