@@ -568,7 +568,7 @@ extend type Mutation {
     ID of the event to visit
     """
     eventId: ID!
-  ): Boolean!
+  ): Boolean! @requireUserInWorkspace(projectArg: "projectId")
 
   """
   Mark many original events as visited for current user
@@ -603,7 +603,7 @@ extend type Mutation {
     Mark to set
     """
     mark: EventMark!
-  ): Boolean!
+  ): Boolean! @requireUserInWorkspace(projectArg: "project")
 
   """
   Set or clear one mark on many original events at once (resolved, ignored or starred).

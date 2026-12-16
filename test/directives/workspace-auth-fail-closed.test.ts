@@ -49,11 +49,11 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
         type Query {
           project(projectId: ID!): Project @requireUserInWorkspace(projectArg: "projectId")
           """
-          Configured locator path that may be missing at runtime
+          Optional locator arg that may be omitted at runtime
           """
-          danglingWorkspaceField(note: String): Project @requireUserInWorkspace(projectArg: "projectId")
+          danglingWorkspaceField(projectId: ID, note: String): Project @requireUserInWorkspace(projectArg: "projectId")
           businessOperations(ids: [ID!] = []): [BusinessOperation!]! @requireAdmin(workspaceIdListArg: "ids")
-          danglingAdminField(note: String): Project @requireAdmin(projectArg: "projectId")
+          danglingAdminField(projectId: ID, note: String): Project @requireAdmin(projectArg: "projectId")
           """
           Two locators: both workspaceId and input.projectId must pass
           """
@@ -63,6 +63,16 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
           ): Project @requireUserInWorkspace(
             workspaceArg: "workspaceId"
             projectArg: "input.projectId"
+          )
+          """
+          Two optional locators: omitting either must fail closed
+          """
+          optionalMixedMembership(
+            workspaceId: ID
+            projectId: ID
+          ): Project @requireUserInWorkspace(
+            workspaceArg: "workspaceId"
+            projectArg: "projectId"
           )
         }
 
@@ -80,6 +90,16 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
           ): Project! @requireAdmin(
             workspaceArg: "workspaceId"
             projectArg: "input.projectId"
+          )
+          """
+          Two optional locators: omitting either must fail closed
+          """
+          optionalMixedAdminAccess(
+            workspaceId: ID
+            projectId: ID
+          ): Project! @requireAdmin(
+            workspaceArg: "workspaceId"
+            projectArg: "projectId"
           )
         }
 
@@ -138,6 +158,16 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
           id: args.input.projectId,
           name: args.workspaceId,
         }),
+        optionalMixedMembership: (_root: unknown, args: {
+          workspaceId?: string;
+          projectId?: string;
+        }): {
+          id: string;
+          name: string;
+        } => ({
+          id: args.projectId || 'missing',
+          name: args.workspaceId || 'missing',
+        }),
       },
       Mutation: {
         updateAssignee: (_root: unknown, args: {
@@ -178,6 +208,16 @@ function buildSchema(): ReturnType<typeof makeExecutableSchema> {
         } => ({
           id: args.input.projectId,
           name: args.workspaceId,
+        }),
+        optionalMixedAdminAccess: (_root: unknown, args: {
+          workspaceId?: string;
+          projectId?: string;
+        }): {
+          id: string;
+          name: string;
+        } => ({
+          id: args.projectId || 'missing',
+          name: args.workspaceId || 'missing',
         }),
       },
     },
@@ -458,6 +498,55 @@ describe('workspace authorization fail-closed', () => {
     });
   });
 
+  it('rejects @requireUserInWorkspace when one of two configured locators is omitted', async () => {
+    const result = await graphql({
+      schema,
+      source: `query {
+        optionalMixedMembership(workspaceId: "${workspaceId}") { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.data?.optionalMixedMembership).toBeNull();
+    expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+    expect(result.errors?.[0].message).toMatch(/workspace or project id is required/i);
+  });
+
+  it('allows @requireUserInWorkspace when both optional locators are present and valid', async () => {
+    const result = await graphql({
+      schema,
+      source: `query {
+        optionalMixedMembership(
+          workspaceId: "${workspaceId}"
+          projectId: "${projectId}"
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.optionalMixedMembership).toEqual({
+      id: projectId,
+      name: workspaceId,
+    });
+  });
+
+  it('rejects @requireUserInWorkspace when both optional locators are present but one is foreign', async () => {
+    const result = await graphql({
+      schema,
+      source: `query {
+        optionalMixedMembership(
+          workspaceId: "${workspaceId}"
+          projectId: "${foreignProjectId}"
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.data?.optionalMixedMembership).toBeNull();
+    expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+  });
+
   it('rejects @requireAdmin when one of two locators is foreign', async () => {
     const result = await graphql({
       schema,
@@ -493,6 +582,54 @@ describe('workspace authorization fail-closed', () => {
     });
   });
 
+  it('rejects @requireAdmin when one of two configured locators is omitted', async () => {
+    const result = await graphql({
+      schema,
+      source: `mutation {
+        optionalMixedAdminAccess(workspaceId: "${workspaceId}") { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.data?.optionalMixedAdminAccess).toBeFalsy();
+    expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+    expect(result.errors?.[0].message).toMatch(/workspace or project id is required/i);
+  });
+
+  it('allows @requireAdmin when both optional locators are present and valid', async () => {
+    const result = await graphql({
+      schema,
+      source: `mutation {
+        optionalMixedAdminAccess(
+          workspaceId: "${workspaceId}"
+          projectId: "${projectId}"
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.optionalMixedAdminAccess).toEqual({
+      id: projectId,
+      name: workspaceId,
+    });
+  });
+
+  it('rejects @requireAdmin when both optional locators are present but one is foreign', async () => {
+    const result = await graphql({
+      schema,
+      source: `mutation {
+        optionalMixedAdminAccess(
+          workspaceId: "${workspaceId}"
+          projectId: "${foreignProjectId}"
+        ) { id name }
+      }`,
+      contextValue: contextForUser(memberUserId, [ workspaceId ], [ workspaceId ]),
+    });
+
+    expect(result.data?.optionalMixedAdminAccess).toBeFalsy();
+    expect(result.errors?.[0].extensions?.code).toBe('FORBIDDEN');
+  });
   it('throws at schema build time when @requireAdmin has no locator config', () => {
     const bareSchema = makeExecutableSchema({
       typeDefs: [
@@ -542,6 +679,141 @@ describe('workspace authorization fail-closed', () => {
 
     expect(() => requireUserInWorkspaceDirectiveTransformer(bareSchema)).toThrow(
       /@requireUserInWorkspace on Query\.dangling requires workspaceArg, projectArg, or workspaceIdListArg/
+    );
+  });
+
+  it('throws at schema build time when a top-level locator arg path is a typo', () => {
+    const typoSchema = makeExecutableSchema({
+      typeDefs: [
+        requireAdminDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          type Mutation {
+            updateProject(id: ID!, name: String!): Project! @requireAdmin(projectArg: "projectId")
+          }
+        `,
+      ],
+      resolvers: {
+        Mutation: {
+          updateProject: (): { id: string } => ({
+            id: 'x',
+          }),
+        },
+      },
+    });
+
+    expect(() => requireAdminDirectiveTransformer(typoSchema)).toThrow(
+      /@requireAdmin on Mutation\.updateProject: argument path "projectId" does not exist \(missing argument "projectId"\)/
+    );
+  });
+
+  it('throws at schema build time when a nested locator path has a typo', () => {
+    const typoSchema = makeExecutableSchema({
+      typeDefs: [
+        requireUserInWorkspaceDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          input UpdateAssigneeInput {
+            projectId: ID!
+            eventId: ID!
+          }
+          type Mutation {
+            updateAssignee(input: UpdateAssigneeInput!): Project!
+              @requireUserInWorkspace(projectArg: "input.projectID")
+          }
+        `,
+      ],
+      resolvers: {
+        Mutation: {
+          updateAssignee: (): { id: string } => ({
+            id: 'x',
+          }),
+        },
+      },
+    });
+
+    expect(() => requireUserInWorkspaceDirectiveTransformer(typoSchema)).toThrow(
+      /@requireUserInWorkspace on Mutation\.updateAssignee: argument path "input\.projectID" does not exist \(missing field "projectID" on input type "UpdateAssigneeInput"\)/
+    );
+  });
+
+  it('throws at schema build time when a locator path goes through a non-input scalar', () => {
+    const badPathSchema = makeExecutableSchema({
+      typeDefs: [
+        requireAdminDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          type Mutation {
+            updateProject(id: ID!, name: String!): Project!
+              @requireAdmin(projectArg: "id.nested")
+          }
+        `,
+      ],
+      resolvers: {
+        Mutation: {
+          updateProject: (): { id: string } => ({
+            id: 'x',
+          }),
+        },
+      },
+    });
+
+    expect(() => requireAdminDirectiveTransformer(badPathSchema)).toThrow(
+      /@requireAdmin on Mutation\.updateProject: argument path "id\.nested" is invalid \("id" is type "ID", not an input object\)/
+    );
+  });
+
+  it('throws at schema build time when a locator leaf type is wrong', () => {
+    const wrongLeafSchema = makeExecutableSchema({
+      typeDefs: [
+        requireAdminDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          type Mutation {
+            updateProject(id: ID!, enabled: Boolean!): Project!
+              @requireAdmin(projectArg: "enabled")
+          }
+        `,
+      ],
+      resolvers: {
+        Mutation: {
+          updateProject: (): { id: string } => ({
+            id: 'x',
+          }),
+        },
+      },
+    });
+
+    expect(() => requireAdminDirectiveTransformer(wrongLeafSchema)).toThrow(
+      /@requireAdmin on Mutation\.updateProject: argument path "enabled" must be ID or String/
+    );
+  });
+
+  it('throws at schema build time when workspaceIdListArg is not a list', () => {
+    const wrongListSchema = makeExecutableSchema({
+      typeDefs: [
+        requireAdminDirectiveTypeDefs,
+        /* language=GraphQL */
+        `
+          type Project { id: ID! }
+          type Query {
+            businessOperations(ids: ID!): [Project!]! @requireAdmin(workspaceIdListArg: "ids")
+          }
+        `,
+      ],
+      resolvers: {
+        Query: {
+          businessOperations: (): Array<{ id: string }> => [],
+        },
+      },
+    });
+
+    expect(() => requireAdminDirectiveTransformer(wrongListSchema)).toThrow(
+      /@requireAdmin on Query\.businessOperations: argument path "ids" must be a list of ID or String/
     );
   });
 });

@@ -145,7 +145,7 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
 
           const locatorConfig = parseLocatorConfig(directiveArgs);
 
-          assertLocatorConfig(locatorConfig, directiveName, typeName, fieldName);
+          assertLocatorConfig(locatorConfig, fieldConfig, directiveName, typeName, fieldName);
 
           const { resolve = defaultFieldResolver } = fieldConfig;
 
@@ -167,13 +167,14 @@ export default function requireUserInWorkspaceDirective(directiveName = 'require
             const {
               locators,
               hasEmptyIdList,
+              missingConfiguredLocator,
             } = collectConfiguredLocators(args as Record<string, unknown>, locatorConfig);
 
-            if (locators.length === 0 && !hasEmptyIdList) {
-              /**
-               * Fail closed: never skip membership when configured paths
-               * did not yield a workspace/project id.
-               */
+            /**
+             * Fail closed: every configured locator path must be present.
+             * Empty workspaceIdListArg is the only allowed empty locator.
+             */
+            if (missingConfiguredLocator || (locators.length === 0 && !hasEmptyIdList)) {
               throw new ForbiddenError(
                 `Cannot authorize field "${fieldName}": workspace or project id is required`
               );

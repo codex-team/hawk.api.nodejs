@@ -145,7 +145,7 @@ export default function requireAdminDirective(directiveName = 'requireAdmin'): {
 
           const locatorConfig = parseLocatorConfig(directiveArgs);
 
-          assertLocatorConfig(locatorConfig, directiveName, typeName, fieldName);
+          assertLocatorConfig(locatorConfig, fieldConfig, directiveName, typeName, fieldName);
 
           const {
             resolve = defaultFieldResolver,
@@ -168,9 +168,14 @@ export default function requireAdminDirective(directiveName = 'requireAdmin'): {
             const {
               locators,
               hasEmptyIdList,
+              missingConfiguredLocator,
             } = collectConfiguredLocators(args as Record<string, unknown>, locatorConfig);
 
-            if (locators.length === 0 && !hasEmptyIdList) {
+            /**
+             * Fail closed: every configured locator path must be present.
+             * Empty workspaceIdListArg is the only allowed empty locator.
+             */
+            if (missingConfiguredLocator || (locators.length === 0 && !hasEmptyIdList)) {
               throw new ForbiddenError(
                 `Cannot authorize field "${fieldName}": workspace or project id is required`
               );
