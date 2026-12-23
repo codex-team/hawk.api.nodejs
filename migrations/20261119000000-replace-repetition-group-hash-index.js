@@ -1,4 +1,4 @@
-const { MongoClient } = require('mongodb');
+const { withEventsDatabase } = require('./helpers/withEventsDatabase');
 
 const NEW_REPETITIONS_INDEX_NAME = 'groupHashAndId';
 const OLD_REPETITIONS_INDEX_NAME = 'groupHash_hashed';
@@ -63,29 +63,6 @@ function formatProgress(index, total) {
   const percent = total > 0 ? ((current / total) * 100).toFixed(1) : '100.0';
 
   return sgr(`[${current}/${total} ${percent}%]`, Effect.ForegroundGray);
-}
-
-/**
- * Run an operation against the events database.
- *
- * @param {Function} callback - operation to run
- */
-async function withEventsDatabase(callback) {
-  const url = process.env.MONGO_EVENTS_DB_URL;
-
-  if (!url) {
-    throw new Error('MONGO_EVENTS_DB_URL must be set to migrate repetition indexes');
-  }
-
-  const client = new MongoClient(url);
-
-  try {
-    await client.connect();
-
-    return await callback(client.db());
-  } finally {
-    await client.close();
-  }
 }
 
 /**

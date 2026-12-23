@@ -252,6 +252,11 @@ Type representing Hawk single Event
 """
 type Event {
   """
+  Impact score of the event group, from 0 to 1, or null until its first scoring
+  """
+  impactScore: Float
+
+  """
   Event id
   """
   id: ID! @renameFrom(name: "_id")

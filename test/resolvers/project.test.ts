@@ -1,7 +1,12 @@
+/**
+ * @jest-environment @shelf/jest-mongodb/lib/environment
+ */
 import '../../src/env-test';
+import { graphql } from 'graphql';
+import { Db, Document, MongoClient, ObjectId } from 'mongodb';
+import schema from '../../src/schema';
 import HawkCatcher from '@hawk.so/nodejs';
 import { publish } from '../../src/rabbitmq';
-import { ObjectId } from 'mongodb';
 import { ProjectDBScheme, ProjectTaskManagerConfig } from '@hawk.so/types';
 import { ResolverContextWithUser } from '../../src/types/graphql';
 import { ApolloError, UserInputError } from 'apollo-server-express';
@@ -21,6 +26,9 @@ jest.mock('../../src/mongo', () => ({
 
 jest.mock('@hawk.so/nodejs', () => ({ send: jest.fn() }));
 
+jest.mock('../../src/services/askAi', () => ({}));
+jest.mock('../../src/redisHelper', () => ({ __esModule: true, default: { getInstance: () => ({}) } }));
+
 jest.mock('../../src/rabbitmq', () => ({
   ...jest.requireActual('../../src/rabbitmq'),
   publish: jest.fn().mockResolvedValue(undefined),
@@ -28,6 +36,18 @@ jest.mock('../../src/rabbitmq', () => ({
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const mongoMock = require('../../src/mongo');
+
+declare const __MONGO_URI__: string;
+
+let client: MongoClient;
+
+beforeAll(async () => {
+  client = await new MongoClient(__MONGO_URI__).connect();
+});
+
+afterAll(async () => {
+  await client?.close();
+});
 
 /**
  * Type assertion for CommonJS module
@@ -546,7 +566,7 @@ describe('Project Resolver - createProject', () => {
   function setupCreateProject() {
     const projectId = new ObjectId();
 
-    const eventsCollectionMock = { createIndex: jest.fn().mockResolvedValue(undefined) };
+    const eventsCollectionMock = { createIndex: jest.fn().mockResolvedValue(undefined), createIndexes: jest.fn().mockResolvedValue([]) };
     const repetitionsCollectionMock = { createIndex: jest.fn().mockResolvedValue(undefined) };
     const dailyEventsCollectionMock = { createIndex: jest.fn().mockResolvedValue(undefined) };
 
@@ -604,7 +624,9 @@ describe('Project Resolver - createProject', () => {
 
     return {
       mockProject,
+      eventsCollectionMock,
       repetitionsCollectionMock,
+      dailyEventsCollectionMock,
       input,
       createProject: () => projectResolver.Mutation.createProject({}, input, context),
     };
@@ -662,5 +684,176 @@ describe('Project Resolver - createProject', () => {
         sparse: true,
       }
     );
+  });
+
+  it('creates both impact score indexes on the events collection and the lastRepetitionTime index on daily events', async () => {
+    const { eventsCollectionMock, dailyEventsCollectionMock, createProject } = setupCreateProject();
+
+    await createProject();
+
+    expect(eventsCollectionMock.createIndexes).toHaveBeenCalledTimes(1);
+    expect(eventsCollectionMock.createIndexes).toHaveBeenCalledWith([
+      {
+        name: 'impactScoreDescAndId',
+        key: {
+          'impactScore.score': -1,
+          _id: 1,
+        },
+      },
+      {
+        name: 'impactScoreAscAndId',
+        key: {
+          'impactScore.score': 1,
+          _id: 1,
+        },
+      },
+    ]);
+    expect(dailyEventsCollectionMock.createIndex).toHaveBeenCalledWith(
+      { lastRepetitionTime: 1 },
+      { name: 'lastRepetitionTime_1' }
+    );
+  });
+});
+
+describe('Project resolver event', () => {
+  const projectId = new ObjectId();
+  const workspaceId = new ObjectId();
+  const scores = [0, 0.42, 1, null];
+  const groups = scores.map((score, i) => ({
+    _id: new ObjectId(),
+    groupHash: `group${i}`,
+    timestamp: i,
+    payload: { title: `Original ${i}`, release: i === 1 ? '42' : 'other' },
+    ...(score === null ? {} : { impactScore: { score, runAt: 123 } }),
+  }));
+  const group = groups[1];
+  const repetition = {
+    _id: new ObjectId(),
+    groupHash: group.groupHash,
+    timestamp: 100,
+    delta: JSON.stringify({ title: [group.payload.title, 'Latest'], release: ['42', 'later'] }),
+    impactScore: { score: 0.99, runAt: 1 },
+  };
+  const legacyFields = 'id originalEventId payload { title release }';
+  const detailQuery = (fields: string, original = group._id, id = repetition._id) => `
+    query {
+      project(projectId: "${projectId}") {
+        event(eventId: "${id}", originalEventId: "${original}") { ${fields} }
+      }
+    }
+  `;
+  let db: Db;
+  let eventsDb: unknown;
+
+  const selected = (event: typeof groups[number] | typeof repetition, original = event._id) => ({
+    id: event._id.toHexString(),
+    originalEventId: original.toHexString(),
+    payload: 'payload' in event ? event.payload : { title: 'Latest', release: 'later' },
+  });
+
+  const run = (source: string, userId: string | null = 'member') => graphql({
+    schema,
+    source,
+    contextValue: {
+      user: { id: userId },
+      factories: {
+        projectsFactory: { findById: async () => ({ _id: projectId, workspaceId }) },
+        workspacesFactory: { findById: async () => ({ getMemberInfo: async (id: string) => id === 'member' ? {} : null }) },
+      },
+    },
+  });
+
+  beforeAll(async () => {
+    db = client.db(`project_event_${projectId}`);
+    eventsDb = mongoMock.databases.events;
+    mongoMock.databases.events = db;
+    await db.collection(`events:${projectId}`).insertMany(groups);
+    await db.collection(`repetitions:${projectId}`).insertOne(repetition);
+  });
+
+  afterAll(() => {
+    mongoMock.databases.events = eventsDb;
+  });
+
+  test.each(groups.map((event, i) => [scores[i], event] as const))('original detail returns the group impact score %s', async (score, event) => {
+    const result = await run(detailQuery(`${legacyFields} impactScore`, event._id, event._id));
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.project).toEqual({ event: { ...selected(event), impactScore: score } });
+  });
+
+  test('repetition detail retains its own identity and payload and shows the group impact score', async () => {
+    const result = await run(detailQuery(`${legacyFields} impactScore`));
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.project).toEqual({ event: { ...selected(repetition, group._id), impactScore: 0.42 } });
+  });
+
+  test('existing selection works without requesting the impact score', async () => {
+    const result = await run(detailQuery(legacyFields));
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data?.project).toEqual({ event: selected(repetition, group._id) });
+  });
+
+  test.each([
+    ['signed-out users', null, 'UNAUTHENTICATED'],
+    ['nonmembers', 'nonmember', 'FORBIDDEN'],
+  ] as const)('detail discloses nothing to %s', async (_label, userId, code) => {
+    const result = await run(detailQuery(`${legacyFields} impactScore`), userId);
+
+    expect(result.data?.project).toBeNull();
+    expect(result.errors?.[0].extensions.code).toBe(code);
+  });
+});
+
+describe('Project resolver removeProject', () => {
+  let eventsDb: Db;
+
+  beforeAll(() => {
+    eventsDb = client.db(`project_removal_${new ObjectId()}`);
+    mongoMock.databases.events = eventsDb;
+    mongoMock.databases.hawk = client.db(`project_removal_hawk_${new ObjectId()}`);
+  });
+
+  afterAll(() => {
+    mongoMock.databases.events = { createCollection: jest.fn() };
+    delete mongoMock.databases.hawk;
+  });
+
+  test('removing a project deletes its collections and scoring records', async () => {
+    const removedProjectId = new ObjectId();
+    const retainedProjectId = new ObjectId();
+    const removedProject = { _id: removedProjectId, workspaceId: new ObjectId(), remove: jest.fn() };
+    const workspace = { _id: removedProject.workspaceId, getMemberInfo: jest.fn().mockResolvedValue({ isAdmin: true }) };
+    const collections = ['events', 'dailyEvents', 'repetitions'].map(prefix => `${prefix}:${removedProjectId}`);
+    const records = eventsDb.collection('eventsScoring');
+    const eventId = new ObjectId();
+    const retainedRecord = { projectId: retainedProjectId.toHexString(), eventId, runAt: 0, createdAt: new Date(), outcome: { score: 0.1 } };
+    const removedRecords = [0, 1].map(runAt => ({ projectId: removedProjectId.toHexString(), eventId, runAt, createdAt: new Date(), outcome: { score: 0.1 } }));
+
+    for (const name of collections) {
+      await eventsDb.createCollection(name);
+    }
+    await records.insertMany([...removedRecords, retainedRecord]);
+
+    const result = await graphql({
+      schema,
+      source: `mutation { removeProject(projectId: "${removedProjectId}") }`,
+      contextValue: {
+        user: { id: new ObjectId().toHexString() },
+        factories: {
+          projectsFactory: { findById: async () => removedProject },
+          workspacesFactory: { findById: async () => workspace },
+        },
+      },
+    });
+
+    expect(result.errors).toBeUndefined();
+    expect(result.data).toEqual({ removeProject: true });
+    expect(removedProject.remove).toHaveBeenCalledTimes(1);
+    expect(await eventsDb.listCollections({ name: { $in: collections } }).toArray()).toEqual([]);
+    expect(await records.find({ projectId: removedProjectId.toHexString() }).toArray()).toEqual([]);
+    expect(await records.find({ projectId: retainedProjectId.toHexString() }).toArray()).toEqual([ retainedRecord ]);
   });
 });

@@ -25,6 +25,18 @@ module.exports = {
   },
   Event: {
     /**
+     * Impact score of the owning event group, or null until its first scoring
+     *
+     * @param {Object} event - original event or composed repetition
+     * @returns {Object|null} Stored impact score of the group
+     */
+    impactScore(event) {
+      const { impactScore } = event;
+
+      return impactScore ? impactScore.score : null;
+    },
+
+    /**
      * Returns the original release name, preserving null for repetitions of legacy events.
      *
      * @param {Object} event - original event or composed repetition

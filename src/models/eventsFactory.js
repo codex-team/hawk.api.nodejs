@@ -10,8 +10,22 @@ const mongo = require('../mongo');
 const Event = require('../models/event');
 const { ObjectId } = require('mongodb');
 const { composeEventPayloadByRepetition } = require('../utils/merge');
+const { IMPACT_SCORE_SORTS, IMPACT_SCORE_INDEXES } = require('../utils/impactScoreIndexes');
 
 const MAX_DB_READ_BATCH_SIZE = Number(process.env.MAX_DB_READ_BATCH_SIZE);
+/**
+ * A stored score always lies in [0, 1]: the range selects scored groups
+ * and lets the planner use the score index.
+ */
+const SCORE_RANGE = {
+  $gte: 0,
+  $lte: 1,
+};
+
+/**
+ * Scoring records of the impact-scoring worker, one collection for all projects
+ */
+const SCORING_RECORDS_COLLECTION = 'eventsScoring';
 
 /**
  * Chart series labels
@@ -56,9 +70,9 @@ const ChartType = {
 
 /**
  * @typedef {Object} DailyEventsCursor
- * @property {Number} groupingTimestampBoundary - boundary value of groupingTimestamp field of the last event in the portion
- * @property {Number} sortValueBoundary - boundary value of the field by which events are sorted (count/affectedUsers/lastRepetitionTime) of the last event in the portion
- * @property {String} idBoundary - boundary value of _id field of the last event in the portion
+ * @property {Number} groupingTimestampBoundary - boundary value of groupingTimestamp field of the last event in the portion; unused for impact score orders
+ * @property {Number} sortValueBoundary - boundary value of the field by which events are sorted (count/affectedUsers/lastRepetitionTime) of the last event in the portion, or the impact score for impact score orders
+ * @property {String} idBoundary - boundary value of _id field of the last event in the portion, or of the last event group for impact score orders
  */
 
 /**
@@ -201,10 +215,11 @@ class EventsFactory extends Factory {
 
   /**
    * Returns events that grouped by day
+   * In an impact score order, one row per scored group is returned instead.
    *
    * @param {Number} limit - events count limitations
    * @param {DailyEventsCursor} paginationCursor - object that contains boundary values of the last event in the previous portion
-   * @param {'BY_DATE' | 'BY_COUNT' | 'BY_AFFECTED_USERS'} sort - events sort order
+   * @param {'BY_DATE' | 'BY_COUNT' | 'BY_AFFECTED_USERS' | 'BY_IMPACT_SCORE_DESC' | 'BY_IMPACT_SCORE_ASC'} sort - events sort order
    * @param {EventsFilters} filters - marks by which events should be filtered (resolved, starred, ignored only; assignee is separate)
    * @param {String} search - Search query
    * @param {String|undefined} release - release name
@@ -232,276 +247,13 @@ class EventsFactory extends Factory {
       throw new Error('Invalid regular expression pattern');
     }
 
-    switch (sort) {
-      case 'BY_COUNT':
-        sort = 'count';
-        break;
-      case 'BY_DATE':
-        sort = 'lastRepetitionTime';
-        break;
-      case 'BY_AFFECTED_USERS':
-        sort = 'affectedUsers';
-        break;
-      default:
-        sort = 'lastRepetitionTime';
-        break;
-    }
-
-    const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
     limit = this.validateLimit(limit);
 
-    const pipeline = [
-      {
-        $match: paginationCursor ? {
-          /**
-           * This condition is used for cursor-based pagination
-           * We sort result by groupingTimestamp desc, [sort] desc, _id desc
-           * So we need to fetch documents that are less than the last document of the previous portion (based on all three conditions)
-           */
-          $or: [
-            {
-              /**
-               * If groupingTimestamp is less than the cursors one
-               * - daily events of the next day
-               */
-              groupingTimestamp: { $lt: paginationCursor.groupingTimestampBoundary },
-            },
-            {
-              /**
-               * If groupingTimestamp equals to the cursor one, but [sort] is less than the cursors one
-               * - daily events of the same day, but with less count/affectedUsers/lastRepetitionTime
-               */
-              $and: [
-                { groupingTimestamp: paginationCursor.groupingTimestampBoundary },
-                { [sort]: { $lt: paginationCursor.sortValueBoundary } },
-              ],
-            },
-            {
-              /**
-               * If groupingTimestamp and [sort] equals to the cursors ones, but _id is less or equal to the cursors one
-               * - daily events of the same day with the same count/affectedUsers/lastRepetitionTime, but that were created earlier
-               */
-              $and: [
-                { groupingTimestamp: paginationCursor.groupingTimestampBoundary },
-                { [sort]: paginationCursor.sortValueBoundary },
-                { _id: { $lte: new ObjectId(paginationCursor.idBoundary) } },
-              ],
-            },
-          ],
-        } : {},
-      },
-      {
-        $sort: {
-          groupingTimestamp: -1,
-          [sort]: -1,
-          _id: -1,
-        },
-      },
-    ];
-
-    const searchFilter = search.trim().length > 0
-      ? {
-        $or: [
-          {
-            'repetition.delta': {
-              $regex: escapedSearch,
-              $options: 'i',
-            },
-          },
-          {
-            'event.payload.title': {
-              $regex: escapedSearch,
-              $options: 'i',
-            },
-          },
-          {
-            'event.payload.backtrace.file': {
-              $regex: escapedSearch,
-              $options: 'i',
-            },
-          },
-          {
-            'event.payload.context': {
-              $regex: escapedSearch,
-              $options: 'i',
-            },
-          },
-          {
-            'event.payload.addons': {
-              $regex: escapedSearch,
-              $options: 'i',
-            },
-          },
-        ],
-      }
-      : {};
-
-    const markFilters = ['resolved', 'starred', 'ignored'];
-    const matchFilter = filters
-      ? Object.fromEntries(
-        Object
-          .entries(filters)
-          .filter(([ mark ]) => markFilters.includes(mark))
-          .map(([mark, exists]) => [`event.marks.${mark}`, { $exists: exists } ])
-      )
-      : {};
-
-    // Filter by release if provided (coerce event payload release to string)
-    const releaseFilter = release
-      ? {
-        $expr: {
-          $eq: [
-            {
-              $convert: {
-                input: '$event.payload.release',
-                to: 'string',
-                onError: '',
-                onNull: '',
-              },
-            },
-            String(release),
-          ],
-        },
-      }
-      : {};
-
-    /**
-     * Sentinel values from garage assignee filter (not user ids)
-     */
-    const FILTER_UNASSIGNED = '__filter_unassigned__';
-    const FILTER_ANY_ASSIGNEE = '__filter_any_assignee__';
-
-    const assigneeFilter = (() => {
-      if (!assignee) {
-        return {};
-      }
-      if (assignee === FILTER_UNASSIGNED) {
-        /**
-         * Use $and so this does not collide with searchFilter’s top-level $or in $match spread
-         */
-        return {
-          $and: [
-            {
-              $or: [
-                { 'event.assignee': { $exists: false } },
-                { 'event.assignee': null },
-                { 'event.assignee': '' },
-              ],
-            },
-          ],
-        };
-      }
-      if (assignee === FILTER_ANY_ASSIGNEE) {
-        return {
-          'event.assignee': {
-            $exists: true,
-            $nin: [null, ''],
-          },
-        };
-      }
-
-      return { 'event.assignee': String(assignee) };
-    })();
-
-    /**
-     * These filters match joined event.* fields, so their $match must run
-     * after the lookups. With none set, $limit can move before the lookups
-     * and skip joining rows we'd drop anyway (~8.8s).
-     * Trim search to match searchFilter's own condition.
-     */
-    const hasContentFilters =
-      search.trim().length > 0 ||
-      Boolean(release) ||
-      Boolean(assignee) ||
-      Object.keys(matchFilter).length > 0;
-
-    if (!hasContentFilters) {
-      pipeline.push({ $limit: limit + 1 });
+    if (IMPACT_SCORE_SORTS.has(sort)) {
+      return this._findImpactScoreEventsPortion(limit, paginationCursor, sort, filters, search, release, assignee);
     }
 
-    pipeline.push(
-      /**
-       * Left outer join original event on groupHash field
-       */
-      {
-        $lookup: {
-          from: 'events:' + this.projectId,
-          localField: 'groupHash',
-          foreignField: 'groupHash',
-          as: 'event',
-        },
-      },
-      {
-        $lookup: {
-          from: 'repetitions:' + this.projectId,
-          localField: 'lastRepetitionId',
-          foreignField: '_id',
-          as: 'repetition',
-        },
-      },
-      /**
-       * Desctruct event and repetition arrays since there are only one document in both arrays
-       */
-      {
-        $unwind: '$event',
-      },
-      {
-        $unwind: {
-          path: '$repetition',
-          preserveNullAndEmptyArrays: true,
-        },
-      }
-    );
-
-    if (hasContentFilters) {
-      pipeline.push(
-        {
-          $match: {
-            ...matchFilter,
-            ...searchFilter,
-            ...releaseFilter,
-            ...assigneeFilter,
-          },
-        },
-        { $limit: limit + 1 }
-      );
-    }
-
-    pipeline.push({ $unset: 'groupHash' });
-
-    const cursor = this.getCollection(this.TYPES.DAILY_EVENTS).aggregate(pipeline);
-    const result = await cursor.toArray();
-
-    let nextCursor;
-
-    if (result.length === limit + 1) {
-      const nextCursorEvent = result.pop();
-
-      nextCursor = {
-        groupingTimestampBoundary: nextCursorEvent.groupingTimestamp,
-        sortValueBoundary: nextCursorEvent[sort],
-        idBoundary: nextCursorEvent._id.toString(),
-      };
-    }
-
-    const composedResult = result.map(dailyEvent => {
-      const repetition = dailyEvent.repetition;
-      const event = dailyEvent.event;
-
-      dailyEvent.event = this._composeEventWithRepetition(event, repetition);
-      dailyEvent.id = dailyEvent._id.toString();
-
-      delete dailyEvent.repetition;
-      delete dailyEvent._id;
-
-      return dailyEvent;
-    });
-
-    return {
-      nextCursor: nextCursor,
-      dailyEvents: composedResult,
-    };
+    return this._findDailyEventsPortion(limit, paginationCursor, sort, filters, search, release, assignee);
   }
 
   /**
@@ -1035,7 +787,7 @@ class EventsFactory extends Factory {
   }
 
   /**
-   * Remove all project events
+   * Remove all project events and scoring records
    *
    * @return {Promise<void>}
    */
@@ -1055,6 +807,13 @@ class EventsFactory extends Factory {
     if (await this.isCollectionExists(this.TYPES.REPETITIONS)) {
       await this.getCollection(this.TYPES.REPETITIONS).drop();
     }
+
+    /**
+     * Scoring records are stored outside the project collections
+     */
+    await mongo.databases.events.collection(SCORING_RECORDS_COLLECTION).deleteMany({
+      projectId: this.projectId.toString(),
+    });
   }
 
   /**
@@ -1080,6 +839,485 @@ class EventsFactory extends Factory {
     }
 
     return result;
+  }
+
+  /**
+   * Returns one page of daily rows of the event list.
+   *
+   * @param {Number} limit - events count limitations
+   * @param {DailyEventsCursor} paginationCursor - object that contains boundary values of the last event in the previous portion
+   * @param {'BY_DATE' | 'BY_COUNT' | 'BY_AFFECTED_USERS'} sort - events sort order
+   * @param {EventsFilters} filters - marks by which events should be filtered (resolved, starred, ignored only; assignee is separate)
+   * @param {String} search - Search query
+   * @param {String|undefined} release - release name
+   * @param {String|undefined} assignee - user id or __filter_unassigned__ / __filter_any_assignee__
+   *
+   * @return {DaylyEventsPortionSchema}
+   */
+  async _findDailyEventsPortion(limit, paginationCursor, sort, filters, search, release, assignee) {
+    switch (sort) {
+      case 'BY_COUNT':
+        sort = 'count';
+        break;
+      case 'BY_DATE':
+        sort = 'lastRepetitionTime';
+        break;
+      case 'BY_AFFECTED_USERS':
+        sort = 'affectedUsers';
+        break;
+      default:
+        sort = 'lastRepetitionTime';
+        break;
+    }
+
+    const matchFilter = this._buildEventListFilter(filters, search, release, assignee, true);
+
+    const pipeline = [
+      {
+        $match: paginationCursor ? {
+          /**
+           * This condition is used for cursor-based pagination
+           * We sort result by groupingTimestamp desc, [sort] desc, _id desc
+           * So we need to fetch documents that are less than the last document of the previous portion (based on all three conditions)
+           */
+          $or: [
+            {
+              /**
+               * If groupingTimestamp is less than the cursors one
+               * - daily events of the next day
+               */
+              groupingTimestamp: { $lt: paginationCursor.groupingTimestampBoundary },
+            },
+            {
+              /**
+               * If groupingTimestamp equals to the cursor one, but [sort] is less than the cursors one
+               * - daily events of the same day, but with less count/affectedUsers/lastRepetitionTime
+               */
+              $and: [
+                { groupingTimestamp: paginationCursor.groupingTimestampBoundary },
+                { [sort]: { $lt: paginationCursor.sortValueBoundary } },
+              ],
+            },
+            {
+              /**
+               * If groupingTimestamp and [sort] equals to the cursors ones, but _id is less or equal to the cursors one
+               * - daily events of the same day with the same count/affectedUsers/lastRepetitionTime, but that were created earlier
+               */
+              $and: [
+                { groupingTimestamp: paginationCursor.groupingTimestampBoundary },
+                { [sort]: paginationCursor.sortValueBoundary },
+                { _id: { $lte: new ObjectId(paginationCursor.idBoundary) } },
+              ],
+            },
+          ],
+        } : {},
+      },
+      {
+        $sort: {
+          groupingTimestamp: -1,
+          [sort]: -1,
+          _id: -1,
+        },
+      },
+    ];
+
+    /**
+     * These filters match joined event.* fields, so their $match must run
+     * after the lookups. With none set, $limit can move before the lookups
+     * and skip joining rows we'd drop anyway (~8.8s).
+     * Trim search to match searchFilter's own condition.
+     */
+    const hasContentFilters =
+      search.trim().length > 0 ||
+      Boolean(release) ||
+      Boolean(assignee) ||
+      Object.keys(matchFilter).length > 0;
+
+    if (!hasContentFilters) {
+      pipeline.push({ $limit: limit + 1 });
+    }
+
+    pipeline.push(
+      /**
+       * Left outer join original event on groupHash field
+       */
+      {
+        $lookup: {
+          from: 'events:' + this.projectId,
+          localField: 'groupHash',
+          foreignField: 'groupHash',
+          as: 'event',
+        },
+      },
+      {
+        $lookup: {
+          from: 'repetitions:' + this.projectId,
+          localField: 'lastRepetitionId',
+          foreignField: '_id',
+          as: 'repetition',
+        },
+      },
+      /**
+       * Desctruct event and repetition arrays since there are only one document in both arrays
+       */
+      {
+        $unwind: '$event',
+      },
+      {
+        $unwind: {
+          path: '$repetition',
+          preserveNullAndEmptyArrays: true,
+        },
+      }
+    );
+
+    if (hasContentFilters) {
+      pipeline.push(
+        {
+          $match: matchFilter,
+        },
+        { $limit: limit + 1 }
+      );
+    }
+
+    pipeline.push({ $unset: 'groupHash' });
+
+    const cursor = this.getCollection(this.TYPES.DAILY_EVENTS).aggregate(pipeline);
+    const rows = await cursor.toArray();
+
+    const { page, lookahead } = this._splitLookahead(rows, limit);
+
+    return {
+      dailyEvents: page.map(row => this._composeDailyEvent(row)),
+      nextCursor: lookahead ? this._toDailyEventsCursor(lookahead, sort) : null,
+    };
+  }
+
+  /**
+   * Composes a daily row of the response: the occurrence of its day and the row ID.
+   *
+   * @param {object} row - daily row with the joined original event and the last repetition of its day
+   * @returns {object} Daily row of the response
+   */
+  _composeDailyEvent(row) {
+    const repetition = row.repetition;
+    const event = row.event;
+
+    row.event = this._composeEventWithRepetition(event, repetition);
+    row.id = row._id.toString();
+
+    delete row.repetition;
+    delete row._id;
+
+    return row;
+  }
+
+  /**
+   * Builds the cursor of the next daily page from its first row.
+   *
+   * @param {object} row - first daily row of the next page
+   * @param {String} sort - daily sort field of the order
+   * @returns {object} DailyEventsCursor
+   */
+  _toDailyEventsCursor(row, sort) {
+    return {
+      groupingTimestampBoundary: row.groupingTimestamp,
+      sortValueBoundary: row[sort],
+      idBoundary: row._id.toString(),
+    };
+  }
+
+  /**
+   * Returns one page of scored event groups in exact score order.
+   *
+   * Each row carries the group's totals and its latest occurrence:
+   * the original merged with the newest repetition, or the original alone.
+   * `nextCursor` names the first group of the next page or is null at the end.
+   * The read also serves a project created without the score indexes.
+   *
+   * @param {Number} limit - maximum number of rows
+   * @param {DailyEventsCursor|null} cursor - first group of the page, or null for the first page
+   * @param {'BY_IMPACT_SCORE_DESC' | 'BY_IMPACT_SCORE_ASC'} sort - impact score order
+   * @param {EventsFilters} filters - marks by which events should be filtered (resolved, starred, ignored only; assignee is separate)
+   * @param {String} search - Search query
+   * @param {String|undefined} release - release name
+   * @param {String|undefined} assignee - user id or __filter_unassigned__ / __filter_any_assignee__
+   * @returns {Promise<DaylyEventsPortionSchema>}
+   */
+  async _findImpactScoreEventsPortion(limit, cursor, sort, filters, search, release, assignee) {
+    const sortKey = IMPACT_SCORE_INDEXES[sort].key;
+    const matchFilter = this._buildEventListFilter(filters, search, release, assignee, false);
+
+    const groupsCursor = this.getCollection(this.TYPES.EVENTS).aggregate([
+      {
+        $match: this._impactScoreMatch(cursor, sortKey, matchFilter),
+      },
+      {
+        $sort: sortKey,
+      },
+      {
+        $limit: limit + 1,
+      },
+      {
+        /**
+         * Attaches the newest repetition of the group, or nothing when it has none
+         */
+        $lookup: {
+          from: 'repetitions:' + this.projectId,
+          let: { groupHash: '$groupHash' },
+          pipeline: [
+            {
+              $match: { $expr: { $eq: ['$groupHash', '$$groupHash'] } },
+            },
+            {
+              $sort: { _id: -1 },
+            },
+            {
+              $limit: 1,
+            },
+          ],
+          as: 'repetition',
+        },
+      },
+      {
+        $unwind: {
+          path: '$repetition',
+          preserveNullAndEmptyArrays: true,
+        },
+      },
+    ]);
+
+    const { page, lookahead } = this._splitLookahead(await groupsCursor.toArray(), limit);
+
+    return {
+      dailyEvents: page.map(({ repetition, ...group }) => this._composeImpactScoreEvent(group, repetition)),
+      nextCursor: lookahead ? this._toImpactScoreCursor(lookahead) : null,
+    };
+  }
+
+  /**
+   * Builds the condition for the scored event groups of one page.
+   *
+   * The cursor names the first group of the page, so that group is included.
+   * Ties keep ascending _id in both directions, so the tie branch includes the cursor's group.
+   *
+   * @param {DailyEventsCursor|null} cursor - first group of the page, or null for the first page
+   * @param {object} sortKey - key of the score index: the score in the order's direction, then ascending _id
+   * @param {object} matchFilter - predicates on the event document
+   * @returns {object} MongoDB condition on the score, the cursor and the filters
+   */
+  _impactScoreMatch(cursor, sortKey, matchFilter) {
+    const filter = {
+      ...matchFilter,
+      'impactScore.score': SCORE_RANGE,
+    };
+
+    if (!cursor) {
+      return filter;
+    }
+
+    const descending = sortKey['impactScore.score'] === -1;
+    const { sortValueBoundary, idBoundary } = cursor;
+
+    filter.$and = [
+      ...(matchFilter.$and || []),
+      {
+        $or: [
+          { 'impactScore.score': { [descending ? '$lt' : '$gt']: sortValueBoundary } },
+          {
+            'impactScore.score': sortValueBoundary,
+            _id: { $gte: new ObjectId(idBoundary) },
+          },
+        ],
+      },
+    ];
+
+    return filter;
+  }
+
+  /**
+   * Composes the row of a scored event group with its totals and latest occurrence.
+   *
+   * @param {object} group - event document with the stored impact score
+   * @param {object|null} repetition - newest repetition of the group, or null when it has none
+   * @returns {object} Row of the response
+   */
+  _composeImpactScoreEvent(group, repetition) {
+    const event = this._composeEventWithRepetition(group, repetition);
+
+    return {
+      id: group._id.toString(),
+      count: group.totalCount,
+      affectedUsers: group.usersAffected,
+      groupingTimestamp: event.timestamp,
+      lastRepetitionTime: event.timestamp,
+      event,
+    };
+  }
+
+  /**
+   * Builds the cursor of the next impact score page from its first group.
+   *
+   * @param {object} group - first event group of the next page
+   * @returns {object} DailyEventsCursor whose day boundary is unused
+   */
+  _toImpactScoreCursor(group) {
+    return {
+      groupingTimestampBoundary: 0,
+      sortValueBoundary: group.impactScore.score,
+      idBoundary: group._id.toString(),
+    };
+  }
+
+  /**
+   * Builds the content filter of the event list.
+   *
+   * Daily orders match the event joined onto the day's row and also search the
+   * repetition of that day; impact score orders match the event document itself.
+   *
+   * @param {EventsFilters} filters - marks by which events should be filtered (resolved, starred, ignored only; assignee is separate)
+   * @param {String} search - Search query
+   * @param {String|undefined} release - release name
+   * @param {String|undefined} assignee - user id or __filter_unassigned__ / __filter_any_assignee__
+   * @param {boolean} daily - whether the matched document carries the joined event under the "event" field
+   * @returns {object} MongoDB filter
+   */
+  _buildEventListFilter(filters, search, release, assignee, daily) {
+    const prefix = daily ? 'event.' : '';
+    const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const searchFilter = search.trim().length > 0
+      ? {
+        $or: [
+          ...(daily ? [
+            {
+              'repetition.delta': {
+                $regex: escapedSearch,
+                $options: 'i',
+              },
+            },
+          ] : []),
+          {
+            [`${prefix}payload.title`]: {
+              $regex: escapedSearch,
+              $options: 'i',
+            },
+          },
+          {
+            [`${prefix}payload.backtrace.file`]: {
+              $regex: escapedSearch,
+              $options: 'i',
+            },
+          },
+          {
+            [`${prefix}payload.context`]: {
+              $regex: escapedSearch,
+              $options: 'i',
+            },
+          },
+          {
+            [`${prefix}payload.addons`]: {
+              $regex: escapedSearch,
+              $options: 'i',
+            },
+          },
+        ],
+      }
+      : {};
+
+    const markFilters = ['resolved', 'starred', 'ignored'];
+    const matchFilter = filters
+      ? Object.fromEntries(
+        Object
+          .entries(filters)
+          .filter(([ mark ]) => markFilters.includes(mark))
+          .map(([mark, exists]) => [`${prefix}marks.${mark}`, { $exists: exists } ])
+      )
+      : {};
+
+    // Filter by release if provided (coerce event payload release to string)
+    const releaseFilter = release
+      ? {
+        $expr: {
+          $eq: [
+            {
+              $convert: {
+                input: `$${prefix}payload.release`,
+                to: 'string',
+                onError: '',
+                onNull: '',
+              },
+            },
+            /**
+             * Compare the label as a literal: a label beginning with $ is read as a field path otherwise
+             */
+            { $literal: String(release) },
+          ],
+        },
+      }
+      : {};
+
+    /**
+     * Sentinel values from garage assignee filter (not user ids)
+     */
+    const FILTER_UNASSIGNED = '__filter_unassigned__';
+    const FILTER_ANY_ASSIGNEE = '__filter_any_assignee__';
+
+    const assigneeFilter = (() => {
+      if (!assignee) {
+        return {};
+      }
+      if (assignee === FILTER_UNASSIGNED) {
+        /**
+         * Use $and so this does not collide with searchFilter’s top-level $or in $match spread
+         */
+        return {
+          $and: [
+            {
+              $or: [
+                { [`${prefix}assignee`]: { $exists: false } },
+                { [`${prefix}assignee`]: null },
+                { [`${prefix}assignee`]: '' },
+              ],
+            },
+          ],
+        };
+      }
+      if (assignee === FILTER_ANY_ASSIGNEE) {
+        return {
+          [`${prefix}assignee`]: {
+            $exists: true,
+            $nin: [null, ''],
+          },
+        };
+      }
+
+      return { [`${prefix}assignee`]: String(assignee) };
+    })();
+
+    return {
+      ...matchFilter,
+      ...searchFilter,
+      ...releaseFilter,
+      ...assigneeFilter,
+    };
+  }
+
+  /**
+   * Splits rows that were read with one extra row into the page and the first row of the next page.
+   *
+   * @param {Array} rows - rows read with `limit + 1` as the maximum count
+   * @param {Number} limit - maximum number of rows in the page
+   * @returns {object} The page and the row that starts the next page, or null for the last page
+   */
+  _splitLookahead(rows, limit) {
+    const page = [ ...rows ];
+    const lookahead = page.length > limit ? page.pop() : null;
+
+    return {
+      page,
+      lookahead,
+    };
   }
 
   /**
