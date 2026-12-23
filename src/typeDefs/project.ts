@@ -38,6 +38,14 @@ enum EventsSortOrder {
   BY_DATE
   BY_COUNT
   BY_AFFECTED_USERS
+  """
+  Highest score first
+  """
+  BY_IMPACT_SCORE_DESC
+  """
+  Lowest score first
+  """
+  BY_IMPACT_SCORE_ASC
 }
 
 """
@@ -91,9 +99,9 @@ type DailyEventsCursor {
   groupingTimestampBoundary: Int!
 
   """
-  Sort key value of the first event in the next portion
+  Sort key value of the first event in the next portion: a signed 32-bit integer for daily orders, an impact score in [0, 1] for impact score orders
   """
-  sortValueBoundary: Int!
+  sortValueBoundary: Float!
 
   """
   ID of the first event of in the next portion
@@ -103,7 +111,7 @@ type DailyEventsCursor {
 
 input DailyEventsCursorInput {
   groupingTimestampBoundary: Int!
-  sortValueBoundary: Int!
+  sortValueBoundary: Float!
   idBoundary: ID!
 }
 

@@ -11,6 +11,7 @@ const ProjectToWorkspace = require('../models/projectToWorkspace');
 const { dateFromObjectId } = require('../utils/dates');
 const ProjectModel = require('../models/project').default;
 const { GitHubService } = require('../integrations/github/service');
+const { createImpactScoreIndexes } = require('../utils/impactScoreIndexes');
 
 const EVENTS_GROUP_HASH_INDEX_NAME = 'groupHashUnique';
 const REPETITIONS_GROUP_HASH_AND_ID_INDEX_NAME = 'groupHashAndId';
@@ -23,6 +24,7 @@ const GROUPING_TIMESTAMP_INDEX_NAME = 'groupingTimestamp';
 const GROUPING_TIMESTAMP_AND_LAST_REPETITION_TIME_AND_ID_INDEX_NAME = 'groupingTimestampAndLastRepetitionTimeAndId';
 const GROUPING_TIMESTAMP_AND_GROUP_HASH_INDEX_NAME = 'groupingTimestampAndGroupHash';
 const DAILY_EVENTS_GROUP_HASH_INDEX_NAME = 'groupHash';
+const DAILY_EVENTS_LAST_REPETITION_TIME_INDEX_NAME = 'lastRepetitionTime_1';
 const MAX_SEARCH_QUERY_LENGTH = 50;
 const FALLBACK_EVENT_TITLE = 'Unknown';
 const { limitBacktraceForDailyEventsList } = require('../utils/eventPayloadLimits');
@@ -32,7 +34,39 @@ const {
   toSafeUnixTimestampForGraphQLInt,
   toSafeSortValueBoundary,
   utcMidnightUnix,
+  isOutOfGraphQLIntRange,
 } = require('../utils/graphqlIntSafe');
+const { IMPACT_SCORE_SORTS } = require('../utils/impactScoreIndexes');
+
+/**
+ * Validates the cursor of the event list.
+ *
+ * Accepts only a valid ObjectID and a sort value that fits the order:
+ * a signed 32-bit integer for daily orders, a score in [0, 1] for impact score orders.
+ *
+ * @param {object|null} cursor - first row of the next page, or null for the first page
+ * @param {boolean} scoreOrder - whether the order sorts by impact score
+ */
+function validateEventsCursor(cursor, scoreOrder) {
+  if (!cursor) {
+    return;
+  }
+
+  if (typeof cursor.idBoundary !== 'string' || !ObjectId.isValid(cursor.idBoundary)) {
+    throw new UserInputError('Invalid event cursor ID');
+  }
+
+  const { sortValueBoundary } = cursor;
+  const valid = Number.isFinite(sortValueBoundary) && (scoreOrder
+    ? sortValueBoundary >= 0 && sortValueBoundary <= 1
+    : !isOutOfGraphQLIntRange(sortValueBoundary));
+
+  if (!valid) {
+    throw new UserInputError(scoreOrder
+      ? 'Impact score cursor sort boundary must be a score in [0, 1]'
+      : 'Daily event cursor sort boundary must be a signed 32-bit integer');
+  }
+}
 
 /**
  * TEMPORARY (remove after ~2026-11-15): clamps nextCursor Int fields.
@@ -41,12 +75,13 @@ const {
  *
  * @param {object} cursor - DailyEventsCursor from factory
  * @param {string|null} projectIdStr - project id for logs
- * @param {string|undefined} sort - BY_DATE | BY_COUNT | BY_AFFECTED_USERS
+ * @param {string|undefined} sort - BY_DATE | BY_COUNT | BY_AFFECTED_USERS | BY_IMPACT_SCORE_DESC | BY_IMPACT_SCORE_ASC
  * @param {number} nowSec - current unix seconds
  * @returns {object} original or converted cursor
  */
 function sanitizeDailyEventsCursor(cursor, projectIdStr, sort, nowSec) {
-  if (!cursor) {
+  // An impact score cursor carries a score, which the integer conversion would alter.
+  if (!cursor || IMPACT_SCORE_SORTS.has(sort)) {
     return cursor;
   }
 
@@ -243,7 +278,7 @@ function sanitizeDailyEvent(dailyEvent, projectIdStr, nowSec) {
  *
  * @param {object} dailyEventsPortion - portion returned by events factory
  * @param {string|ObjectId} projectId - project id for logs
- * @param {string|undefined} sort - BY_DATE | BY_COUNT | BY_AFFECTED_USERS
+ * @param {string|undefined} sort - BY_DATE | BY_COUNT | BY_AFFECTED_USERS | BY_IMPACT_SCORE_DESC | BY_IMPACT_SCORE_ASC
  * @returns {object}
  */
 function sanitizeDailyEventsPortion(dailyEventsPortion, projectId, sort) {
@@ -356,6 +391,8 @@ module.exports = {
        */
       const projectEventsCollection = await mongo.databases.events.createCollection('events:' + project._id);
 
+      await createImpactScoreIndexes(projectEventsCollection);
+
       const projectRepetitionsEventsCollection = await mongo.databases.events.createCollection('repetitions:' + project._id);
 
       const projectDailyEventsCollection = await mongo.databases.events.createCollection('dailyEvents:' + project._id);
@@ -385,6 +422,15 @@ module.exports = {
         groupHash: 1,
       }, {
         name: DAILY_EVENTS_GROUP_HASH_INDEX_NAME,
+      });
+
+      /**
+       * Serves the active-occurrence scan of the impact-scoring worker
+       */
+      await projectDailyEventsCollection.createIndex({
+        lastRepetitionTime: 1,
+      }, {
+        name: DAILY_EVENTS_LAST_REPETITION_TIME_INDEX_NAME,
       });
 
       await projectEventsCollection.createIndex({
@@ -855,7 +901,7 @@ module.exports = {
      * @param {object} args - GraphQL arguments
      * @param {number} args.limit - max rows in portion
      * @param {object|null} args.nextCursor - pagination cursor
-     * @param {string} args.sort - BY_DATE | BY_COUNT | BY_AFFECTED_USERS (mapped in factory)
+     * @param {string} args.sort - BY_DATE | BY_COUNT | BY_AFFECTED_USERS | BY_IMPACT_SCORE_DESC | BY_IMPACT_SCORE_ASC (mapped in factory)
      * @param {object} args.filters - mark filters only: resolved, starred, ignored (assignee uses args.assignee)
      * @param {string} args.search - search query
      * @param {string|undefined} args.release - optional release label filter
@@ -869,6 +915,8 @@ module.exports = {
           search = search.slice(0, MAX_SEARCH_QUERY_LENGTH);
         }
       }
+
+      validateEventsCursor(nextCursor, IMPACT_SCORE_SORTS.has(sort));
 
       const factory = getEventsFactory(context, project._id);
 

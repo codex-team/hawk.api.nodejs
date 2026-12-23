@@ -1,29 +1,6 @@
-const { MongoClient } = require('mongodb');
+const { withEventsDatabase } = require('./helpers/withEventsDatabase');
 
 const REPETITIONS_INDEX_NAME = 'groupHashAndRelease';
-
-/**
- * Run an operation against the events database.
- *
- * @param {Function} callback - operation to run
- */
-async function withEventsDatabase(callback) {
-  const url = process.env.MONGO_EVENTS_DB_URL;
-
-  if (!url) {
-    throw new Error('MONGO_EVENTS_DB_URL must be set to migrate repetition indexes');
-  }
-
-  const client = new MongoClient(url);
-
-  try {
-    await client.connect();
-
-    return await callback(client.db());
-  } finally {
-    await client.close();
-  }
-}
 
 module.exports = {
   async up() {
