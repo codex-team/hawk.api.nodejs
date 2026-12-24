@@ -13,7 +13,7 @@ const MAX_HISTORY_LENGTH = 32000;
 
 /**
  * Only alternating assistant/user turns ending in a question are accepted.
- * The oldest turns are dropped to fit the history limit.
+ * The oldest turns are dropped and the preceding assistant answer is shortened to fit the history limit.
  * @param value - untrusted request body field
  * @returns validated conversation or null
  */
@@ -50,7 +50,16 @@ function parseConversation(value: unknown): AiConversationMessage[] | null {
     messages.splice(0, 2);
   }
 
-  return total > MAX_HISTORY_LENGTH ? null : messages;
+  if (total > MAX_HISTORY_LENGTH) {
+    const availableLength = MAX_HISTORY_LENGTH - messages[1].content.length;
+    const startLength = Math.floor(availableLength * 0.6);
+    const endLength = availableLength - startLength;
+    const answer = messages[0].content;
+
+    messages[0].content = answer.slice(0, startLength) + answer.slice(-endLength);
+  }
+
+  return messages;
 }
 
 /**

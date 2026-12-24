@@ -339,4 +339,18 @@ describe('AI stream routes - POST follow-up', () => {
     expect(response.status).toBe(200);
     expect(mockStreamSuggestion).toHaveBeenCalledWith(expect.anything(), eventId, originalEventId, expect.any(AbortSignal), latest);
   });
+
+  it('keeps the start and end of the preceding answer when the last pair exceeds the history limit', async () => {
+    const messages = [
+      { role: 'assistant', content: 'a'.repeat(15000) + 'b'.repeat(10000) },
+      { role: 'user', content: 'q'.repeat(8000) },
+    ];
+    const response = await makeExpressRequest(setupApp(), 'POST', '/integration/ai/stream', undefined, undefined, { ...body, messages });
+
+    expect(response.status).toBe(200);
+    expect(mockStreamSuggestion).toHaveBeenCalledWith(expect.anything(), eventId, originalEventId, expect.any(AbortSignal), [
+      { role: 'assistant', content: 'a'.repeat(14400) + 'b'.repeat(9600) },
+      messages[1],
+    ]);
+  });
 });
