@@ -90,6 +90,22 @@ describe('VercelAIApi', () => {
       });
     });
 
+    it('sends follow-up turns after the event prompt', async () => {
+      modelProduces([]);
+      const messages = [
+        { role: 'assistant' as const, content: 'Initial answer' },
+        { role: 'user' as const, content: 'Why?' },
+      ];
+
+      for await (const _part of vercelAIApi.stream({ system: testSystem, prompt: testPrompt, signal: testSignal, messages })) {
+        // Consume the mocked stream.
+      }
+
+      expect(streamText).toHaveBeenCalledWith(expect.objectContaining({
+        messages: [{ role: 'user', content: testPrompt }, ...messages],
+      }));
+    });
+
     it('should turn the model text deltas into text parts', async () => {
       modelProduces([
         { type: 'start' },

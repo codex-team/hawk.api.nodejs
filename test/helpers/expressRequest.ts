@@ -134,7 +134,8 @@ export function makeExpressRequest(
   method: string,
   path: string,
   query?: Record<string, string | string[]>,
-  onResponse?: (res: FakeResponse) => void
+  onResponse?: (res: FakeResponse) => void,
+  body?: unknown
 ): Promise<CapturedResponse> {
   return new Promise((resolve, reject) => {
     const searchParams = new URLSearchParams();
@@ -155,7 +156,7 @@ export function makeExpressRequest(
       headers: {},
       get: jest.fn(),
       params: {},
-      body: {},
+      body: body ?? {},
     } as any;
 
     const res = createFakeResponse(resolve);
